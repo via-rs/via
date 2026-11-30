@@ -193,7 +193,7 @@ pub async fn users(request: Request, _: Next) -> via::Result {
     // Load a page of participants for this channel.
     let participants = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        Channel::members(&mut connection, &id, page).await
+        Channel::participants(&mut connection, &id, page).await
     })?;
 
     Response::build().data(&participants)

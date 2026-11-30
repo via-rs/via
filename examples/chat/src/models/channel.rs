@@ -102,7 +102,7 @@ impl Channel {
             .await
     }
 
-    pub fn members(
+    pub fn participants(
         connection: &mut Connection<'_>,
         id: &Id,
         page: LimitAndPage<50>,

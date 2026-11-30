@@ -80,18 +80,16 @@ async fn create(request: Request, _: Next) -> via::Result {
 }
 
 pub async fn authorization(mut request: Request, next: Next) -> via::Result {
-    // Group authorization dependencies in `SubscriptionKeys`.
-    let keys = SubscriptionKeys::new(
-        // Load the current user id from the request session.
-        request.me()?,
-        // Parse an Id from the :channel-id request URI path parameter.
-        request.param("channel-id").parse()?,
-    );
+    // Get the id of the current user from the request session.
+    let me = request.me()?;
+
+    // Parse an Id from the :channel-id request URI path parameter.
+    let id = request.param("channel-id").parse()?;
 
     // Fetch the current user's subscription to the channel.
     let subscription = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        AuthorizedSubscription::fetch(&mut connection, &keys).await
+        subscription::fetch(&mut connection, &id, &me).await
     })?;
 
     // Insert the AuthorizedSubscription into the request extensions.
@@ -104,7 +102,7 @@ pub async fn authorization(mut request: Request, next: Next) -> via::Result {
 /// Find a channel by id.
 async fn show(request: Request, _: Next) -> via::Result {
     // Clone the subscription we loaded during authorization.
-    let subscription = request.subscription().cloned().or_not_found()?;
+    let subscription = request.subscription().cloned().or_forbidden()?;
 
     // Preemptively free up stack space.
     // This route requires multiple round trips to the database.
@@ -134,11 +132,11 @@ async fn show(request: Request, _: Next) -> via::Result {
 
 /// Update a channel by id. Admin permissions are required.
 async fn update(request: Request, _: Next) -> via::Result {
-    // Extract SubscriptionKeys from the request subscription if the user is an
-    // admin. Otherwise, 403 forbidden.
-    let keys = request
+    // Copy the id of the channel that we loaded in authorization if the
+    // current user has AuthClaims::ADMINISTRATE.
+    let id = request
         .subscription()
-        .and_then(|subscription| subscription.is_admin().then(|| subscription.to_keys()))
+        .and_then(|sub| sub.is_admin().then(|| *sub.channel_id()))
         .or_forbidden()?;
 
     // Aggregate the request body and deserialize a channel change set.
@@ -147,11 +145,8 @@ async fn update(request: Request, _: Next) -> via::Result {
 
     // Apply the change set to the channel.
     let channel = hurry!(async {
-        // Acquire a database connection.
         let mut connection = app.database().get().await?;
-
-        // Perform the update.
-        Channel::update(&mut connection, keys.channel_id(), change_set).await
+        Channel::update(&mut connection, &id, change_set).await
     })?;
 
     Response::build().data(&channel)
@@ -159,42 +154,39 @@ async fn update(request: Request, _: Next) -> via::Result {
 
 /// Delete a channel by id. Admin permissions are required.
 async fn destroy(request: Request, _: Next) -> via::Result {
-    // Extract SubscriptionKeys from the request subscription if the user is an
-    // admin. Otherwise, 403 forbidden.
-    let keys = request
+    // Copy the id of the channel that we loaded in authorization if the
+    // current user has AuthClaims::ADMINISTRATE.
+    let id = request
         .subscription()
-        .and_then(|subscription| subscription.is_admin().then(|| subscription.to_keys()))
+        .and_then(|sub| sub.is_admin().then(|| *sub.channel_id()))
         .or_forbidden()?;
 
-    // Confirm that the user is a channel admin.
-    if let 1.. = hurry!(async {
-        // Checkout a database connection.
+    // Checkout a database connection and perform the delete.
+    let id: Id = hurry!(async {
         let mut connection = request.app().database().get().await?;
 
-        // Peform the delete.
         diesel::delete(channels::table)
-            .filter(channels::id.eq(keys.channel_id()))
-            .execute_async(&mut connection)
+            .filter(channels::id.eq(&id))
+            .returning(channels::id)
+            .get_result_async(&mut connection)
             .await
-    })? {
-        // Unsubscribe all users from the channel.
-        request
-            .app()
-            .pubsub()
-            .dispatch(OurEvent::deregister(None, *keys.channel_id()));
+    })?;
 
-        Response::build().status(StatusCode::NO_CONTENT).finish()
-    } else {
-        via::deny!(404, "not found");
-    }
+    // Unsubscribe all users from the channel.
+    request
+        .app()
+        .pubsub()
+        .dispatch(OurEvent::deregister(None, id));
+
+    Response::build().status(StatusCode::NO_CONTENT).finish()
 }
 
 /// List the participants of the channel.
 pub async fn users(request: Request, _: Next) -> via::Result {
-    // Extract the channel id from the request subscription.
+    // Copy the id of the channel that we loaded in authorization.
     let id = request
         .subscription()
-        .map(|subscription| *subscription.channel_id())
+        .map(|sub| *sub.channel_id())
         .or_forbidden()?;
 
     // Extract pagination arguments from the URI query params.

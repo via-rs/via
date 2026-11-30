@@ -71,10 +71,11 @@ impl<'a> TryFrom<&'a Request> for ReactionMemberContext {
 
     fn try_from(request: &'a Request) -> Result<Self, Self::Error> {
         Ok(Self {
-            // Load the channel subscription that we resolved during authorization.
+            // Copy the foreign keys that join users to channels from the
+            // subscription that we fetched during authorization.
             keys: request
                 .subscription()
-                .map(|channel| channel.to_keys())
+                .map(|sub| sub.to_keys())
                 .or_forbidden()?,
 
             // Extract the thread params from the request URI path.

@@ -232,7 +232,7 @@ impl ClientEvent {
                     result.or_continue()
                 })?;
 
-                Ok(OurEvent::new_reply(thread))
+                Ok(OurEvent::new_reply(*context.channel_id(), thread))
             }
             ClientEvent::React(react) => {
                 let context = ReactionCollectionContext::new(
@@ -249,7 +249,7 @@ impl ClientEvent {
                         .or_continue()
                 })?;
 
-                Ok(OurEvent::new_reaction(context.channel_id(), reaction))
+                Ok(OurEvent::new_reaction(*context.channel_id(), reaction))
             }
         }
     }

@@ -7,10 +7,11 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 
-use super::subscription::{AuthorizedSubscription, NewSubscription};
+use super::subscription::{
+    AuthorizedSubscription, NewSubscription, UserSubscription, can_participate,
+};
 use super::thread::ThreadDetails;
 use crate::app::Connection;
-use crate::models::subscription::{UserSubscription, can_participate};
 use crate::schema::{channels, subscriptions, users};
 use crate::util::Id;
 

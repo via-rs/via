@@ -7,12 +7,12 @@ use crate::models::thread::{ThreadDelta, ThreadMemberContext, ThreadWithUser};
 use crate::util::Id;
 
 pub trait Relay: Sized {
-    fn new_reply(thread: ThreadWithUser) -> Self;
-    fn edit_reply(thread: ThreadWithUser) -> Self;
-    fn delete_reply(context: &ThreadMemberContext) -> Self;
+    fn new_reply(interest: Id, thread: ThreadWithUser) -> Self;
+    fn edit_reply(interest: Id, delta: ThreadDelta) -> Self;
+    fn delete_reply(interest: Id, id: Id) -> Self;
 
-    fn new_reaction(interest: &Id, thread: ReactionWithUser) -> Self;
-    fn delete_reaction(context: &ReactionMemberContext) -> Self;
+    fn new_reaction(interest: Id, thread: ReactionWithUser) -> Self;
+    fn delete_reaction(interest: Id, id: Id) -> Self;
 }
 
 /// A change notification.
@@ -28,36 +28,28 @@ pub enum Notification {
 }
 
 impl Relay for OurEvent<Id, Notification> {
-    fn new_reply(thread: ThreadWithUser) -> Self {
-        Self::relay(*thread.channel_id(), Notification::NewReply(thread))
+    #[inline]
+    fn new_reply(interest: Id, thread: ThreadWithUser) -> Self {
+        Self::relay(interest, Notification::NewReply(thread))
     }
 
-    fn edit_reply(thread: ThreadWithUser) -> Self {
-        Self::relay(
-            *thread.channel_id(),
-            Notification::EditReply(thread.into_delta()),
-        )
+    #[inline]
+    fn edit_reply(interest: Id, delta: ThreadDelta) -> Self {
+        Self::relay(interest, Notification::EditReply(delta))
     }
 
-    fn delete_reply(context: &ThreadMemberContext) -> Self {
-        Self::relay(
-            *context.channel_id(),
-            Notification::DeleteReply {
-                id: *context.reply_id().unwrap_or(context.thread_id()),
-            },
-        )
+    #[inline]
+    fn delete_reply(interest: Id, id: Id) -> Self {
+        Self::relay(interest, Notification::DeleteReply { id })
     }
 
-    fn new_reaction(interest: &Id, reaction: ReactionWithUser) -> Self {
-        Self::relay(*interest, Notification::NewReaction(reaction))
+    #[inline]
+    fn new_reaction(interest: Id, reaction: ReactionWithUser) -> Self {
+        Self::relay(interest, Notification::NewReaction(reaction))
     }
 
-    fn delete_reaction(context: &ReactionMemberContext) -> Self {
-        Self::relay(
-            *context.channel_id(),
-            Notification::DeleteReaction {
-                id: *context.reaction_id(),
-            },
-        )
+    #[inline]
+    fn delete_reaction(interest: Id, id: Id) -> Self {
+        Self::relay(interest, Notification::DeleteReaction { id })
     }
 }

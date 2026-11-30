@@ -20,12 +20,18 @@ use crate::util::Id;
 
 type JoinChannels = InnerJoin<subscriptions::table, channels::table>;
 
-#[derive(Clone, Debug, Identifiable, Queryable, Selectable, Serialize)]
+#[derive(Clone, Serialize)]
+pub struct AuthorizedSubscription(ChannelSubscription);
+
+#[derive(Clone, Debug, Queryable, Selectable, Serialize)]
 #[diesel(check_for_backend(Pg))]
 #[serde(rename_all = "camelCase")]
 pub struct Subscription {
     id: Id,
     claims: AuthClaims,
+
+    #[serde(skip)]
+    channel_id: Id,
 
     #[serde(skip)]
     user_id: Id,
@@ -52,14 +58,6 @@ pub struct NewSubscription {
 pub struct ChangeSet {
     user_id: Id,
     claims: AuthClaims,
-}
-
-#[derive(Clone, Serialize)]
-pub struct AuthorizedSubscription {
-    channel: Channel,
-    claims: AuthClaims,
-    #[serde(skip)]
-    keys: SubscriptionKeys,
 }
 
 #[derive(Clone, Queryable, Selectable, Serialize)]
@@ -121,6 +119,28 @@ pub fn can_participate() -> has_flags<subscriptions::claims, i32> {
     has_flags(subscriptions::claims, participate.bits())
 }
 
+pub async fn fetch(
+    connection: &mut Connection<'_>,
+    channel_id: &Id,
+    user_id: &Id,
+) -> via::Result<AuthorizedSubscription> {
+    // The user in `keys` must have the minimum auth claims required to
+    // participate in the channel.
+    let by_parciptiation = subscriptions::channel_id
+        .eq(channel_id)
+        .and(subscriptions::user_id.eq(user_id))
+        .and(can_participate());
+
+    let subscription = subscriptions::table
+        .inner_join(channels::table)
+        .select(ChannelSubscription::as_select())
+        .filter(by_parciptiation)
+        .fetch_first_async(connection)
+        .await?;
+
+    Ok(AuthorizedSubscription(subscription))
+}
+
 impl FromSql<sql_types::Integer, Pg> for AuthClaims {
     fn from_sql(bytes: PgValue<'_>) -> deserialize::Result<Self> {
         i32::from_sql(bytes).map(Self::from_bits_truncate)
@@ -164,45 +184,12 @@ impl ChannelSubscription {
 }
 
 impl AuthorizedSubscription {
-    pub async fn fetch(
-        connection: &mut Connection<'_>,
-        keys: &SubscriptionKeys,
-    ) -> via::Result<Self> {
-        // The user in `keys` must have the minimum auth claims required to
-        // participate in the channel.
-        let by_parciptiation = subscriptions::channel_id
-            .eq(keys.channel_id)
-            .and(subscriptions::user_id.eq(keys.user_id))
-            .and(can_participate());
-
-        // Execute the query.
-        let parcipitating = ChannelSubscription::query()
-            .filter(by_parciptiation)
-            .fetch_first_async(connection)
-            .await?;
-
-        // Rebuild the subscription keys with the values provided by diesel.
-        let keys = SubscriptionKeys {
-            channel_id: parcipitating.channel.id,
-            user_id: parcipitating.subscription.user_id,
-        };
-
-        Ok(Self {
-            channel: parcipitating.channel,
-            claims: parcipitating.subscription.claims,
-            keys,
-        })
-    }
-
     delegate! {
-        to self.keys() {
+        to self.subscription() {
+            pub fn is_admin(&self) -> bool;
             pub fn channel_id(&self) -> &Id;
             pub fn user_id(&self) -> &Id;
         }
-    }
-
-    pub fn is_admin(&self) -> bool {
-        self.claims.contains(AuthClaims::ADMINISTRATE)
     }
 
     pub fn to_keys(&self) -> SubscriptionKeys {
@@ -212,8 +199,25 @@ impl AuthorizedSubscription {
         }
     }
 
-    fn keys(&self) -> &SubscriptionKeys {
-        &self.keys
+    #[inline]
+    fn subscription(&self) -> &Subscription {
+        &self.0.subscription
+    }
+}
+
+impl Subscription {
+    fn is_admin(&self) -> bool {
+        self.claims.contains(AuthClaims::ADMINISTRATE)
+    }
+
+    #[inline]
+    fn channel_id(&self) -> &Id {
+        &self.channel_id
+    }
+
+    #[inline]
+    fn user_id(&self) -> &Id {
+        &self.user_id
     }
 }
 
@@ -225,10 +229,12 @@ impl SubscriptionKeys {
         }
     }
 
+    #[inline]
     pub fn channel_id(&self) -> &Id {
         &self.channel_id
     }
 
+    #[inline]
     pub fn user_id(&self) -> &Id {
         &self.user_id
     }

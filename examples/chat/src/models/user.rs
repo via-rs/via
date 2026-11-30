@@ -89,7 +89,7 @@ via_diesel::filters! {
 }
 
 via_diesel::sorts! {
-    pub fn by_username_asc(username) on users;
+    pub fn by_username_asc(username, id) on users;
 }
 
 /// Deserializes a plaintext password directly into an opaque password hash.

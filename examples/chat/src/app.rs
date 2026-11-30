@@ -92,60 +92,52 @@ pub fn restore_session(request: &mut Request) -> Result<(), Catch> {
 }
 
 /// Verify that the current user still has an account.
-pub async fn verify_session(mut request: Request, next: Next) -> via::Result {
+pub async fn verify_session(request: Request, next: Next) -> via::Result {
     // Get the id of the current user from the session.
     let me = request.me()?;
 
-    // Checkout a database connection and confirm that the user exists.
-    let identity = match hurry!(async {
-        let mut connection = request.app().database().get().await?;
-        User::exists(&mut connection, &me).await
-    }) {
-        // The account is valid, create a fresh identity token.
-        Ok(ref id) => Identity::new(id),
-
-        // The user does not exist, destroy the session.
-        Err(error) if error.status() == StatusCode::UNAUTHORIZED => {
-            // Build a response with the auth error as json.
-            let mut response = Response::build()
-                .status(StatusCode::UNAUTHORIZED)
-                .errors(error)?;
-
-            // Instruct the client to remove the session cookie.
-            request.app().logout(&mut response);
-
-            // Return an error response that removes the session.
-            return Ok(response);
-        }
-
-        // Some other error occurred during verification.
-        Err(error) => return Err(error),
-    };
-
-    // Swap the identity token in the extension with a clone of `identity`.
-    if let Some(ProtectFromForgery(protected)) = request.extensions_mut().get_mut() {
-        *protected = identity.clone();
-    }
-
-    // Get an owned handle to our application, Unicorn.
+    // Get an owned handle to the application, Unicorn.
     let app = request.app_owned();
 
-    // Await the response from the next middleware.
-    let mut response = next.call(request).await?;
+    // Checkout a database connection and confirm that the user exists.
+    if let 1.. = hurry!(async {
+        let mut connection = app.database().get().await?;
+        User::count_by_id(&mut connection, &me).await
+    })? {
+        // Await the response from the next middleware.
+        let mut response = next.call(request).await?;
 
-    // Update the session cookie with a new base64 encoded identity token.
-    refresh_session(&mut response, &app.signer, identity);
+        // Create a new identity token with an updated expiration.
+        let token = Identity::new(&me);
 
-    Ok(response)
+        // Update the session cookie with a new base64 encoded token.
+        refresh_session(&mut response, &app.signer, &token);
+
+        Ok(response)
+    } else {
+        // Build a response with the auth error as json.
+        let mut response = Response::build()
+            .status(StatusCode::UNAUTHORIZED)
+            .errors(via::err!(401, "unauthorized"))?;
+
+        // Instruct the client to remove the session cookie.
+        app.logout(&mut response);
+
+        Ok(response)
+    }
 }
 
 /// Persist a session cookie that contains a base64 encoded identity token.
-fn refresh_session(response: &mut Response, signer: &Key, identity: Identity) {
-    // Create a base64 encoded string containing the identity token.
-    let token = CODEC.encode(identity.as_ref());
+#[inline(always)]
+fn refresh_session(response: &mut Response, signer: &Key, token: &Identity) {
+    // Get a mutable reference to the signed cookie jar.
+    //
+    // Using the signed cookie jar stores the base64 encoded session token in
+    // plaintext. However the signing key prevents client-side tampering.
+    let mut cookies = response.cookies_mut().signed_mut(signer);
 
-    // Build an HttpOnly session cookie with the encoded identity token.
-    let cookie = Cookie::build((SESSION, token))
+    // Create a new, HttpOnly session cookie from the base64 encoded token.
+    let session = Cookie::build((SESSION, CODEC.encode(token)))
         .http_only(true)
         .same_site(SameSite::Strict)
         .expires(OffsetDateTime::now_utc() + time::Duration::weeks(2))
@@ -153,8 +145,8 @@ fn refresh_session(response: &mut Response, signer: &Key, identity: Identity) {
         .path("/")
         .build();
 
-    // Add the session cookie to the signed cookie jar to prevent tampering.
-    response.cookies_mut().signed_mut(signer).add(cookie);
+    // Add the cookie to the signed cookie jar.
+    cookies.add(session);
 }
 
 fn require_env(name: &str) -> via::Result<String> {
@@ -241,14 +233,11 @@ impl Unicorn {
 
 impl Authenticator for Unicorn {
     fn login(&self, user: &User) -> via::Result {
-        // Create a new identity token for `user`.
-        let identity = Identity::new(user.id());
-
         // Build a response containing `user` as json.
         let mut response = Response::build().status(StatusCode::CREATED).data(user)?;
 
         // Update the session cookie with the base64 encoded identity token.
-        refresh_session(&mut response, &self.signer, identity);
+        refresh_session(&mut response, &self.signer, &Identity::new(user.id()));
 
         Ok(response)
     }

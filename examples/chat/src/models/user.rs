@@ -1,5 +1,6 @@
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use diesel::deserialize::{self, FromSql, FromSqlRow};
+use diesel::dsl::count;
 use diesel::helper_types::{AsSelect, Select};
 use diesel::pg::{Pg, PgValue};
 use diesel::prelude::*;
@@ -203,12 +204,12 @@ impl User {
         users::table.select(Self::as_select())
     }
 
-    pub fn exists(
+    pub fn count_by_id(
         connection: &mut Connection<'_>,
         id: &Id,
-    ) -> impl Future<Output = via::Result<Id>> {
+    ) -> impl Future<Output = via::Result<i64>> {
         users::table
-            .select(users::id)
+            .select(count(users::id))
             .filter(users::id.eq(id))
             .get_result_async(connection)
     }

@@ -1,5 +1,6 @@
 mod params;
 
+use delegate::delegate;
 pub use params::{ThreadCollectionContext, ThreadMemberContext, ThreadParams};
 
 use diesel::associations::HasTable;
@@ -284,7 +285,7 @@ impl ThreadWithUser {
         &self.thread.channel_id
     }
 
-    pub(crate) fn into_delta(self) -> ThreadDelta {
+    fn into_delta(self) -> ThreadDelta {
         ThreadDelta {
             id: self.thread.id,
             body: self.thread.body,
@@ -320,7 +321,14 @@ impl<'a> Identifiable for &'a ThreadWithUser {
 }
 
 impl UpdatedThread {
-    pub fn changed(self) -> Option<ThreadWithUser> {
-        self.did_change.then_some(self.thread)
+    delegate! {
+        to self.thread {
+            pub fn channel_id(&self) -> &Id;
+            pub fn into_delta(self) -> ThreadDelta;
+        }
+    }
+
+    pub fn did_change(&self) -> bool {
+        self.did_change
     }
 }

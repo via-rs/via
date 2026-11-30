@@ -87,7 +87,8 @@ async fn create(request: Request, _: Next) -> via::Result {
         .data(&thread)?;
 
     // Dispatch the "new-reply" event to the subscribers in the channel.
-    app.pubsub().dispatch(OurEvent::new_reply(thread));
+    app.pubsub()
+        .dispatch(OurEvent::new_reply(*thread.channel_id(), thread));
 
     Ok(response)
 }
@@ -136,13 +137,16 @@ async fn update(request: Request, _: Next) -> via::Result {
 
     // Respond with JSON if the thread was modified. Otherwise, return an empty
     // response with 204 No Content.
-    if let Some(changed) = thread.changed() {
+    if thread.did_change() {
         // Generate the response with a reference to changed thread so we can
         // move the original value into the relay event.
-        let response = Response::build().json(&changed)?;
+        let response = Response::build().json(&thread)?;
 
         // Dispatch the "edit-reply" event to the subscribers in the channel.
-        app.pubsub().dispatch(OurEvent::edit_reply(changed));
+        app.pubsub().dispatch(OurEvent::edit_reply(
+            *thread.channel_id(),
+            thread.into_delta(),
+        ));
 
         Ok(response)
     } else {
@@ -155,39 +159,37 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadMemberContext::try_from(&request)?;
 
-    if let 1.. = hurry!(async {
-        // Checkout a database connection.
+    // Checkout a database connection and perform the delete.
+    let (interest, id) = hurry!(async {
         let mut connection = request.app().database().get().await?;
 
-        // Peform the delete.
         diesel::delete(threads::table)
             // Convert the context derived from the request into a boxed filter
             // expression that filters the delete by id, thread_id, and user_id.
             .filter(context.to_delete_where())
-            .execute_async(&mut connection)
+            .returning((threads::channel_id, threads::id))
+            .get_result_async::<(Id, Id)>(&mut connection)
             .await
-    })? {
-        // Generate the response before dispatching the notification. Usually
-        // we do this because the dispatched event must own the data that it
-        // serializes because it occurs in a dedicated task.
-        //
-        // In this case, we are doing it for consistency. The implications of
-        // an error occurring before dispatch is that the current user will not
-        // know whether or not the DELETE request failed.
-        //
-        // The resulting user experience is effectively the same for the other
-        // subscribers of the channel. Therefore, we're going to favor
-        // consistency.
-        let response = Response::build().status(StatusCode::NO_CONTENT).finish()?;
+    })?;
 
-        // Dispatch the "delete-reply" event to the subscribers in the channel.
-        request
-            .app()
-            .pubsub()
-            .dispatch(OurEvent::delete_reply(&context));
+    // Generate the response before dispatching the notification. Usually
+    // we do this because the dispatched event must own the data that it
+    // serializes because it occurs in a dedicated task.
+    //
+    // In this case, we are doing it for consistency. The implications of
+    // an error occurring before dispatch is that the current user will not
+    // know whether or not the DELETE request failed.
+    //
+    // The resulting user experience is effectively the same for the other
+    // subscribers of the channel. Therefore, we're going to favor
+    // consistency.
+    let response = Response::build().status(StatusCode::NO_CONTENT).finish()?;
 
-        Ok(response)
-    } else {
-        via::deny!(404, "not found")
-    }
+    // Dispatch a "delete-reply" event to the subscribers in the channel.
+    request
+        .app()
+        .pubsub()
+        .dispatch(OurEvent::delete_reply(interest, id));
+
+    Ok(response)
 }

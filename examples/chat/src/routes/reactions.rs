@@ -58,8 +58,8 @@ async fn create(request: Request, _: Next) -> via::Result {
         .data(&reaction)?;
 
     // Dispatch the "new-reaction" event to the subscribers in the channel.
-    let event = OurEvent::new_reaction(context.channel_id(), reaction);
-    app.pubsub().dispatch(event);
+    app.pubsub()
+        .dispatch(OurEvent::new_reaction(*context.channel_id(), reaction));
 
     Ok(response)
 }
@@ -83,7 +83,8 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ReactionMemberContext::try_from(&request)?;
 
-    if let 1.. = hurry!(async {
+    // Checkout a database connection and perform the delete.
+    let id: Id = hurry!(async {
         // Checkout a database connection.
         let mut connection = request.app().database().get().await?;
 
@@ -102,17 +103,19 @@ async fn destroy(request: Request, _: Next) -> via::Result {
         // Peform the delete.
         diesel::delete(reactions::table)
             .filter(by_channel_thread_user_and_id)
-            .execute_async(&mut connection)
+            .returning(reactions::id)
+            .get_result_async(&mut connection)
             .await
-    })? {
-        let response = Response::build().status(StatusCode::NO_CONTENT).finish()?;
+    })?;
 
-        // Dispatch the "delete-reaction" event to the subscribers in the channel.
-        let event = OurEvent::delete_reaction(&context);
-        request.app().pubsub().dispatch(event);
+    // Generate the response before dispatching the notification.
+    let response = Response::build().status(StatusCode::NO_CONTENT).finish()?;
 
-        Ok(response)
-    } else {
-        via::deny!(404, "not found")
-    }
+    // Dispatch a "delete-reaction" event to the subscribers in the channel.
+    request
+        .app()
+        .pubsub()
+        .dispatch(OurEvent::delete_reaction(*context.channel_id(), id));
+
+    Ok(response)
 }

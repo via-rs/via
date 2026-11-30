@@ -12,6 +12,7 @@ use super::subscription::{
 };
 use super::thread::ThreadDetails;
 use crate::app::Connection;
+use crate::models::user;
 use crate::schema::{channels, subscriptions, users};
 use crate::util::Id;
 
@@ -111,6 +112,7 @@ impl Channel {
             .inner_join(users::table)
             .select(UserSubscription::as_select())
             .filter(subscriptions::channel_id.eq(id).and(can_participate()))
+            .order(user::by_username_asc())
             .page(page)
             .load_async(connection)
     }

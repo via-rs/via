@@ -21,8 +21,6 @@ use crate::{Next, Request, Unicorn};
 #[derive(Clone)]
 struct Protected(AuthorizedSubscription);
 
-struct AuthorizationArgs {}
-
 pub trait Subscriber {
     /// The authorized subscription to the channel with `id = :channel-id`.
     ///

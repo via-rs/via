@@ -137,12 +137,17 @@ impl Thread {
     ) -> impl Future<Output = via::Result<UpdatedThread>> + 'a {
         use diesel::sql_types::{Nullable, Text, Uuid};
 
-        diesel::sql_query("SELECT * FROM update_thread($1, $2, $3, $4, $5)")
+        let (own_id, parent_id) = match context.reply_id() {
             // If context has a reply_id, use it as the primary key arg.
-            .bind::<Uuid, _>(context.reply_id().unwrap_or(context.thread_id()))
+            Some(id) => (id, Some(context.thread_id())),
+            // Otherwise, use thread_id.
+            None => (context.thread_id(), None),
+        };
+
+        diesel::sql_query("SELECT * FROM update_thread($1, $2, $3, $4, $5)")
+            .bind::<Uuid, _>(own_id)
             .bind::<Uuid, _>(context.user_id())
-            // If context has a reply_id, use thread_id as the parent_id arg.
-            .bind::<Nullable<Uuid>, _>(context.reply_id().and(Some(context.thread_id())))
+            .bind::<Nullable<Uuid>, _>(parent_id)
             .bind::<Uuid, _>(context.channel_id())
             .bind::<Text, &str>(&change_set.body)
             .get_result_async(connection)

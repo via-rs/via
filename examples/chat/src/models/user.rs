@@ -3,9 +3,11 @@ use diesel::deserialize::{self, FromSql, FromSqlRow};
 use diesel::dsl::count;
 use diesel::helper_types::{AsSelect, Select};
 use diesel::pg::{Pg, PgValue};
-use diesel::prelude::*;
 use diesel::serialize::{self, Output, ToSql};
-use diesel::{AsExpression, sql_types};
+use diesel::{
+    AsChangeset, AsExpression, ExpressionMethods, Identifiable, QueryDsl, Queryable,
+    QueryableByName, Selectable, SelectableHelper, sql_types,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::{self, Debug, Formatter};
 use time::OffsetDateTime;
@@ -133,21 +135,29 @@ impl User {
         connection: &mut Connection<'_>,
         params: AuthParams,
     ) -> via::Result<Self> {
+        use diesel_async::RunQueryDsl;
+
         // Find user matching `AuthParams` along with their PHC string.
-        let (user, password) = users::table
+        if let Ok((user, ref password)) = users::table
             .select((Self::as_select(), users::password_hash))
-            .filter(by_email(&params.email))
-            .first_async::<(User, Password)>(connection)
+            .filter(users::email.eq(&params.email))
+            .first::<(Self, Password)>(connection)
             .await
-            .or(Err(Unauthorized))?;
+        {
+            verify_password(params.password.as_bytes(), &password.hash()?)?;
+            Ok(user)
+        } else {
+            // Use a password hash stub to perform the same work that we would
+            // do if there was user with credentials that match `params`.
+            let password = Password::stub();
 
-        // Parse a `PasswordHash` from `password`.
-        let password_hash = password.hash()?;
+            // The try operator is expected to cause this function to return
+            // early.
+            verify_password(params.password.as_bytes(), &password.hash()?)?;
 
-        // Verify the password.
-        verify_password(params.password.as_bytes(), &password_hash)?;
-
-        Ok(user)
+            // This branch is likely unreachable but not impossible to reach.
+            Err(Unauthorized.into())
+        }
     }
 
     pub async fn create(connection: &mut Connection<'_>, mut init: NewUser) -> via::Result<Self> {
@@ -226,6 +236,18 @@ impl UserPreview {
 }
 
 impl Password {
+    /// A dummy password hash tha can be used to perform the same verification
+    /// work in the error path of `User::authenticate`.
+    fn stub() -> Self {
+        let value = String::new()
+            + "$argon2id"
+            + "$v=19"
+            + "$m=19456,t=2,p=1"
+            + "$BDr1Qq0cfZ8ODa1/cULqIA$advVXIAy8veL9dwbbR1gUF7/SQmaa3k7tKyOKt/3KYo";
+
+        Self { hash: value.into() }
+    }
+
     #[inline]
     fn hash(&self) -> via::Result<PasswordHash> {
         match PasswordHash::new(self.hash.as_str()) {

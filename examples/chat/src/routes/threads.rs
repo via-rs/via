@@ -77,7 +77,7 @@ async fn create(request: Request, _: Next) -> via::Result {
     // Checkout a database connection and perform the insert.
     let thread = hurry!(async {
         let mut connection = app.database().get().await?;
-        Thread::create(&mut connection, &context, new_thread).await
+        Thread::create(&mut connection, &context, &new_thread).await
     })?;
 
     // Generate the response with a reference to `thread` so we can move the
@@ -132,7 +132,7 @@ async fn update(request: Request, _: Next) -> via::Result {
     // Checkout a database connection and update the thread.
     let thread = hurry!(async {
         let mut connection = app.database().get().await?;
-        Thread::update(&mut connection, &context, change_set).await
+        Thread::update(&mut connection, &context, &change_set).await
     })?;
 
     // Respond with JSON if the thread was modified. Otherwise, return an empty

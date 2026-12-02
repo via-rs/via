@@ -115,41 +115,37 @@ via_diesel::sorts! {
 }
 
 impl Thread {
-    pub async fn create(
-        connection: &mut Connection<'_>,
-        context: &ThreadCollectionContext,
-        new_thread: PutThread,
-    ) -> via::Result<ThreadWithUser> {
-        // We use raw SQL to eagerly load the profile view of the author.
+    pub fn create<'a>(
+        connection: &'a mut Connection<'_>,
+        context: &'a ThreadCollectionContext,
+        new_thread: &'a PutThread,
+    ) -> impl Future<Output = via::Result<ThreadWithUser>> + 'a {
+        use diesel::sql_types::{Nullable, Text, Uuid};
+
         diesel::sql_query("SELECT * FROM reply_to($1, $2, $3, $4)")
-            .bind::<sql_types::Uuid, _>(context.channel_id())
-            .bind::<sql_types::Nullable<sql_types::Uuid>, _>(context.thread_id())
-            .bind::<sql_types::Uuid, _>(context.user_id())
-            .bind::<sql_types::Text, _>(new_thread.body)
+            .bind::<Uuid, _>(context.channel_id())
+            .bind::<Nullable<Uuid>, _>(context.thread_id())
+            .bind::<Uuid, _>(context.user_id())
+            .bind::<Text, &str>(&new_thread.body)
             .get_result_async(connection)
-            .await
     }
 
-    pub async fn update(
-        connection: &mut Connection<'_>,
-        context: &ThreadMemberContext,
-        change_set: PutThread,
-    ) -> via::Result<UpdatedThread> {
-        let mut parent_id = None;
-        let own_id = if let Some(id) = context.reply_id() {
-            parent_id = Some(context.thread_id());
-            id
-        } else {
-            context.thread_id()
-        };
+    pub fn update<'a>(
+        connection: &'a mut Connection<'_>,
+        context: &'a ThreadMemberContext,
+        change_set: &'a PutThread,
+    ) -> impl Future<Output = via::Result<UpdatedThread>> + 'a {
+        use diesel::sql_types::{Nullable, Text, Uuid};
 
-        diesel::sql_query("SELECT * FROM update_thread($1, $2, $3, $4)")
-            .bind::<sql_types::Uuid, _>(own_id)
-            .bind::<sql_types::Uuid, _>(context.user_id())
-            .bind::<sql_types::Nullable<sql_types::Uuid>, _>(parent_id)
-            .bind::<sql_types::Text, _>(change_set.body)
+        diesel::sql_query("SELECT * FROM update_thread($1, $2, $3, $4, $5)")
+            // If context has a reply_id, use it as the primary key arg.
+            .bind::<Uuid, _>(context.reply_id().unwrap_or(context.thread_id()))
+            .bind::<Uuid, _>(context.user_id())
+            // If context has a reply_id, use thread_id as the parent_id arg.
+            .bind::<Nullable<Uuid>, _>(context.reply_id().and(Some(context.thread_id())))
+            .bind::<Uuid, _>(context.channel_id())
+            .bind::<Text, &str>(&change_set.body)
             .get_result_async(connection)
-            .await
     }
 }
 
@@ -240,10 +236,6 @@ impl ThreadDetails {
 
         // Group the reactions with the reply.
         Ok(reply.into_details(reactions))
-    }
-
-    pub fn channel_id(&self) -> &Id {
-        &self.thread.channel_id
     }
 
     pub(super) fn grouped_by(

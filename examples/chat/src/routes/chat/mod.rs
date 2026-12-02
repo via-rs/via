@@ -227,7 +227,7 @@ impl ClientEvent {
                 // Acquire a database connection and perform the insert.
                 let thread = hurry!(async {
                     let mut connection = unicorn.database().get().await.or_break()?;
-                    let result = Thread::create(&mut connection, &context, params.thread).await;
+                    let result = Thread::create(&mut connection, &context, &params.thread).await;
 
                     result.or_continue()
                 })?;

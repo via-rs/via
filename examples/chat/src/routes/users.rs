@@ -14,6 +14,7 @@ use via::request::Payloadz;
 use via::{Payload, Response, ResultExt, deny};
 use via_diesel::paginate::{LimitAndOffset, LimitAndPage};
 use via_diesel::{AsyncQueryDsl, Paginate};
+use via_pubsub::{Dispatch, OurEvent};
 
 use crate::models::user::{self, User, by_id, by_username_asc};
 use crate::schema::users;
@@ -86,7 +87,7 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     let me = hey_its_me(&request)?;
 
     // Checkout a database connection and then delete the user.
-    let _: Id = hurry!(async {
+    let me: Id = hurry!(async {
         let mut connection = request.app().database().get().await?;
 
         diesel::delete(users::table)
@@ -95,6 +96,9 @@ async fn destroy(request: Request, _: Next) -> via::Result {
             .get_result_async(&mut connection)
             .await
     })?;
+
+    // Dispatch a logout event to end their active chat sessions.
+    request.app().pubsub().dispatch(OurEvent::logout(me));
 
     Response::build().status(StatusCode::NO_CONTENT).finish()
 }

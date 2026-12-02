@@ -18,13 +18,6 @@ use crate::app::Connection;
 use crate::schema::users;
 use crate::util::{Id, session::Unauthorized};
 
-/// A dummy password hash used to perform the same verification
-/// work in the error path.
-///
-/// Generating a hash on the fly would introduce cryptographic work
-/// that would otherwise be unnecessary.
-const PASSWORD_HASH_STUB: &str = "$argon2id$v=19$m=19456,t=2,p=1$BDr1Qq0cfZ8ODa1/cULqIA$advVXIAy8veL9dwbbR1gUF7/SQmaa3k7tKyOKt/3KYo";
-
 #[derive(Clone, Deserialize, Identifiable, Queryable, Selectable, Serialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(rename_all = "camelCase")]
@@ -154,12 +147,15 @@ impl User {
             verify_password(params.password.as_bytes(), &password.hash()?)?;
             Ok(user)
         } else {
-            let Ok(ref stub) = PasswordHash::new(PASSWORD_HASH_STUB) else {
-                via::deny!(500, "internal server error");
-            };
+            // Use a password hash stub to perform the same work that we would
+            // do if there was user with credentials that match `params`.
+            let password = Password::stub();
 
-            verify_password(params.password.as_bytes(), stub)?;
+            // The try operator is expected to cause this function to return
+            // early.
+            verify_password(params.password.as_bytes(), &password.hash()?)?;
 
+            // This branch is likely unreachable but not impossible to reach.
             Err(Unauthorized.into())
         }
     }
@@ -240,6 +236,18 @@ impl UserPreview {
 }
 
 impl Password {
+    /// A dummy password hash tha can be used to perform the same verification
+    /// work in the error path of `User::authenticate`.
+    fn stub() -> Self {
+        let value = String::new()
+            + "$argon2id"
+            + "$v=19"
+            + "$m=19456,t=2,p=1"
+            + "$BDr1Qq0cfZ8ODa1/cULqIA$advVXIAy8veL9dwbbR1gUF7/SQmaa3k7tKyOKt/3KYo";
+
+        Self { hash: value.into() }
+    }
+
     #[inline]
     fn hash(&self) -> via::Result<PasswordHash> {
         match PasswordHash::new(self.hash.as_str()) {

@@ -3,9 +3,11 @@ use diesel::deserialize::{self, FromSql, FromSqlRow};
 use diesel::dsl::count;
 use diesel::helper_types::{AsSelect, Select};
 use diesel::pg::{Pg, PgValue};
-use diesel::prelude::*;
 use diesel::serialize::{self, Output, ToSql};
-use diesel::{AsExpression, sql_types};
+use diesel::{
+    AsChangeset, AsExpression, ExpressionMethods, Identifiable, QueryDsl, Queryable,
+    QueryableByName, Selectable, SelectableHelper, sql_types,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::{self, Debug, Formatter};
 use time::OffsetDateTime;
@@ -133,21 +135,31 @@ impl User {
         connection: &mut Connection<'_>,
         params: AuthParams,
     ) -> via::Result<Self> {
+        use diesel_async::RunQueryDsl;
+
         // Find user matching `AuthParams` along with their PHC string.
-        let (user, password) = users::table
+        if let Ok((user, ref password)) = users::table
             .select((Self::as_select(), users::password_hash))
-            .filter(by_email(&params.email))
-            .first_async::<(User, Password)>(connection)
+            .filter(users::email.eq(&params.email))
+            .first::<(Self, Password)>(connection)
             .await
-            .or(Err(Unauthorized))?;
+        {
+            verify_password(params.password.as_bytes(), &password.hash()?)?;
+            Ok(user)
+        } else {
+            /// A dummy password hash used to perform the same verification
+            /// work in the error path.
+            ///
+            /// Generating a hash on the fly would introduce cryptographic work
+            /// that would otherwise be unnecessary.
+            const PASSWORD_HASH_STUB: &str = "$argon2id$v=19$m=19456,t=2,p=1$...";
 
-        // Parse a `PasswordHash` from `password`.
-        let password_hash = password.hash()?;
+            if let Ok(ref stub) = PasswordHash::new(PASSWORD_HASH_STUB) {
+                verify_password(params.password.as_bytes(), stub)?;
+            }
 
-        // Verify the password.
-        verify_password(params.password.as_bytes(), &password_hash)?;
-
-        Ok(user)
+            Err(Unauthorized.into())
+        }
     }
 
     pub async fn create(connection: &mut Connection<'_>, mut init: NewUser) -> via::Result<Self> {

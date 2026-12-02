@@ -154,9 +154,11 @@ impl User {
             verify_password(params.password.as_bytes(), &password.hash()?)?;
             Ok(user)
         } else {
-            if let Ok(ref stub) = PasswordHash::new(PASSWORD_HASH_STUB) {
-                verify_password(params.password.as_bytes(), stub)?;
-            }
+            let Ok(ref stub) = PasswordHash::new(PASSWORD_HASH_STUB) else {
+                via::deny!(500, "internal server error");
+            };
+
+            verify_password(params.password.as_bytes(), stub)?;
 
             Err(Unauthorized.into())
         }

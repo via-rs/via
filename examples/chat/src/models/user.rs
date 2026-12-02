@@ -18,6 +18,13 @@ use crate::app::Connection;
 use crate::schema::users;
 use crate::util::{Id, session::Unauthorized};
 
+/// A dummy password hash used to perform the same verification
+/// work in the error path.
+///
+/// Generating a hash on the fly would introduce cryptographic work
+/// that would otherwise be unnecessary.
+const PASSWORD_HASH_STUB: &str = "$argon2id$v=19$m=19456,t=2,p=1$BDr1Qq0cfZ8ODa1/cULqIA$advVXIAy8veL9dwbbR1gUF7/SQmaa3k7tKyOKt/3KYo";
+
 #[derive(Clone, Deserialize, Identifiable, Queryable, Selectable, Serialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(rename_all = "camelCase")]
@@ -147,13 +154,6 @@ impl User {
             verify_password(params.password.as_bytes(), &password.hash()?)?;
             Ok(user)
         } else {
-            /// A dummy password hash used to perform the same verification
-            /// work in the error path.
-            ///
-            /// Generating a hash on the fly would introduce cryptographic work
-            /// that would otherwise be unnecessary.
-            const PASSWORD_HASH_STUB: &str = "$argon2id$v=19$m=19456,t=2,p=1$...";
-
             if let Ok(ref stub) = PasswordHash::new(PASSWORD_HASH_STUB) {
                 verify_password(params.password.as_bytes(), stub)?;
             }

@@ -127,7 +127,7 @@ async fn update(request: Request, _: Next) -> via::Result {
 
     // Aggregate the request body and deserialize a thread change set.
     let (body, app) = request.into_future();
-    let change_set = body.timeout_after_secs(2).await?.data()?;
+    let change_set = body.timeout_after_secs(2).await?.data::<PutThread>()?;
 
     // Checkout a database connection and update the thread.
     let thread = hurry!(async {

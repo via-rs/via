@@ -48,7 +48,7 @@ async fn create(request: Request, _: Next) -> via::Result {
     // Checkout a database connection and insert the reaction.
     let reaction = hurry!(async {
         let mut connection = app.database().get().await?;
-        Reaction::create(&mut connection, &context, new_reaction).await
+        Reaction::create(&mut connection, &context, &new_reaction).await
     })?;
 
     // Generate the response with a reference to `thread` so we can move the

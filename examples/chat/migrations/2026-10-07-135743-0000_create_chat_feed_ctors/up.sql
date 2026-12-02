@@ -5,20 +5,21 @@ CREATE TYPE user_preview AS (
 );
 
 CREATE FUNCTION react_to(
-    in_thread uuid,
-    actor_id uuid,
-    val varchar
+  in_channel uuid,
+  in_thread uuid,
+  actor_id uuid,
+  val varchar
 ) RETURNS TABLE (
-    id uuid,
-    emoji varchar,
-    thread_id uuid,
-    user_id uuid,
-    created_at timestamptz,
-    updated_at timestamptz,
+  id uuid,
+  emoji varchar,
+  thread_id uuid,
+  user_id uuid,
+  created_at timestamptz,
+  updated_at timestamptz,
 
-    uid uuid,
-    email text,
-    username text
+  uid uuid,
+  email text,
+  username text
 )
 LANGUAGE plpgsql VOLATILE
 AS $$
@@ -30,7 +31,10 @@ BEGIN
         FROM threads AS t
         -- actor_id has a subscription to t.channel_id with claims READ | WRITE
         INNER JOIN subscriptions AS s ON s.channel_id = t.channel_id AND s.user_id = actor_id
-        WHERE t.id = in_thread AND has_flags(s.claims, 6)
+        WHERE
+          t.id = in_thread
+          AND t.channel_id = in_channel
+          AND has_flags(s.claims, 6)
         RETURNING *
     )
     SELECT
@@ -73,12 +77,25 @@ AS $$
 BEGIN
     RETURN QUERY
     WITH inserted AS (
-        INSERT INTO threads (channel_id, thread_id, user_id, body)
-        SELECT in_channel, parent_id, author_id, val
-        FROM subscriptions AS s
-        -- author_id has a subscription to in_channel with claims READ | WRITE
-        WHERE s.channel_id = in_channel AND s.user_id = author_id AND has_flags(s.claims, 6)
-        RETURNING *
+      INSERT INTO threads (channel_id, thread_id, user_id, body)
+      SELECT in_channel, parent_id, author_id, val
+      FROM subscriptions AS s
+      -- author_id has a subscription to in_channel with claims READ | WRITE
+      WHERE
+        s.channel_id = in_channel
+        AND s.user_id = author_id
+        AND has_flags(s.claims, 6)
+        AND (
+          (parent_id IS NULL)
+          OR EXISTS (
+            SELECT 1
+            FROM threads AS parent
+            WHERE parent.id = parent_id
+              AND parent.channel_id = in_channel
+              AND parent.thread_id IS NULL
+          )
+        )
+      RETURNING *
     )
     SELECT
         t.id,

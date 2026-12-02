@@ -218,33 +218,34 @@ impl ClientEvent {
         unicorn: &Unicorn,
     ) -> ws::Result<OurEvent<Id, Notification>> {
         match self {
-            ClientEvent::Reply(params) => {
+            ClientEvent::Reply(args) => {
                 let context = ThreadCollectionContext::new(
-                    SubscriptionKeys::new(*actor, params.channel_id),
-                    params.thread_id,
+                    SubscriptionKeys::new(*actor, args.channel_id),
+                    args.thread_id,
                 );
 
                 // Acquire a database connection and perform the insert.
                 let thread = hurry!(async {
                     let mut connection = unicorn.database().get().await.or_break()?;
-                    let result = Thread::create(&mut connection, &context, &params.thread).await;
 
-                    result.or_continue()
+                    Thread::create(&mut connection, &context, &args.thread)
+                        .await
+                        .or_continue()
                 })?;
 
                 Ok(OurEvent::new_reply(*context.channel_id(), thread))
             }
-            ClientEvent::React(react) => {
+            ClientEvent::React(args) => {
                 let context = ReactionCollectionContext::new(
-                    SubscriptionKeys::new(*actor, react.channel_id),
-                    react.params,
+                    SubscriptionKeys::new(*actor, args.channel_id),
+                    args.params,
                 );
 
                 // Acquire a database connection and perform the insert.
                 let reaction = hurry!(async {
                     let mut connection = unicorn.database().get().await.or_break()?;
 
-                    Reaction::create(&mut connection, &context, react.reaction)
+                    Reaction::create(&mut connection, &context, &args.reaction)
                         .await
                         .or_continue()
                 })?;

@@ -113,17 +113,19 @@ via_diesel::sorts! {
 }
 
 impl Reaction {
-    pub async fn create(
-        connection: &mut Connection<'_>,
-        context: &ReactionCollectionContext,
-        args: NewReaction,
-    ) -> via::Result<ReactionWithUser> {
-        diesel::sql_query("SELECT * FROM react_to($1, $2, $3)")
-            .bind::<sql_types::Uuid, _>(context.reacted_to_id())
-            .bind::<sql_types::Nullable<sql_types::Uuid>, _>(context.user_id())
-            .bind::<sql_types::VarChar, _>(&args.emoji)
+    pub fn create<'a>(
+        connection: &'a mut Connection<'_>,
+        context: &'a ReactionCollectionContext,
+        args: &'a NewReaction,
+    ) -> impl Future<Output = via::Result<ReactionWithUser>> + 'a {
+        use diesel::sql_types::{Nullable, Uuid, VarChar};
+
+        diesel::sql_query("SELECT * FROM react_to($1, $2, $3, $4)")
+            .bind::<Uuid, _>(context.channel_id())
+            .bind::<Uuid, _>(context.reacted_to_id())
+            .bind::<Nullable<Uuid>, _>(context.user_id())
+            .bind::<VarChar, _>(&args.emoji)
             .get_result_async(connection)
-            .await
     }
 
     pub fn query() -> reactions::table {

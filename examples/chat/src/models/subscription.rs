@@ -55,9 +55,7 @@ pub struct NewSubscription {
 
 #[derive(AsChangeset, Deserialize)]
 #[diesel(table_name = subscriptions)]
-#[serde(rename_all = "camelCase")]
 pub struct ChangeSet {
-    user_id: Id,
     claims: AuthClaims,
 }
 
@@ -164,16 +162,16 @@ pub async fn fetch(
 }
 
 impl AuthClaims {
+    pub fn participate() -> Self {
+        Self::READ | Self::WRITE
+    }
+
     fn admin() -> Self {
         Self::moderate() | Self::ADMINISTRATE
     }
 
     fn moderate() -> Self {
         Self::participate() | Self::MODERATE
-    }
-
-    fn participate() -> Self {
-        Self::READ | Self::WRITE
     }
 }
 
@@ -272,18 +270,33 @@ impl Subscription {
             .get_result_async(connection)
     }
 
+    pub fn update<'a>(
+        connection: &'a mut Connection<'_>,
+        keys: &'a SubscriptionKeys,
+        change_set: ChangeSet,
+    ) -> impl Future<Output = via::Result<Self>> + 'a {
+        let by_channel_and_user = subscriptions::channel_id
+            .eq(&keys.channel_id)
+            .and(subscriptions::user_id.eq(&keys.user_id));
+
+        diesel::update(subscriptions::table)
+            .filter(by_channel_and_user)
+            .set(change_set)
+            .returning(Self::as_returning())
+            .get_result_async(connection)
+    }
+
     pub fn destroy<'a>(
         connection: &'a mut Connection<'_>,
-        channel_id: &'a Id,
-        user_id: &'a Id,
+        keys: &'a SubscriptionKeys,
     ) -> impl Future<Output = via::Result<Id>> + 'a {
         let by_channel_and_user = subscriptions::channel_id
-            .eq(&channel_id)
-            .and(subscriptions::user_id.eq(&user_id));
+            .eq(&keys.channel_id)
+            .and(subscriptions::user_id.eq(&keys.user_id));
 
         diesel::delete(subscriptions::table)
             .filter(by_channel_and_user)
-            .returning(subscriptions::channel_id)
+            .returning(subscriptions::user_id)
             .get_result_async(connection)
     }
 

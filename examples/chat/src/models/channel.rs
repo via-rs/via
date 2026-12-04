@@ -10,6 +10,7 @@ use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 use super::subscription::{self, AuthorizedSubscription, NewSubscription, UserSubscription};
 use super::thread::ThreadDetails;
 use crate::app::Connection;
+use crate::models::subscription::SubscriptionKeys;
 use crate::models::{ChannelSubscription, Subscription, user};
 use crate::schema::{channels, subscriptions, users};
 use crate::util::Id;
@@ -123,12 +124,11 @@ impl Channel {
     /// Find a participant in the channel.
     pub fn participant<'a>(
         connection: &'a mut Connection<'_>,
-        channel_id: &'a Id,
-        user_id: &'a Id,
+        keys: &'a SubscriptionKeys,
     ) -> impl Future<Output = via::Result<UserSubscription>> + 'a {
         let by_channel_user_and_claims = subscriptions::channel_id
-            .eq(channel_id)
-            .and(subscriptions::user_id.eq(user_id))
+            .eq(keys.channel_id())
+            .and(subscriptions::user_id.eq(keys.user_id()))
             .and(subscription::can_participate());
 
         subscriptions::table

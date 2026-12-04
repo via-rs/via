@@ -8,6 +8,14 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 use uuid::Uuid;
 
+use crate::Request;
+
+/// Generic Id parameter extraction.
+pub trait ParamStore {
+    // Extract and parse an id parameter with the provided name.
+    fn get(&self, name: &str) -> via::Result<Id>;
+}
+
 #[derive(
     AsExpression, Clone, Copy, Debug, Deserialize, Eq, FromSqlRow, Hash, PartialEq, Serialize,
 )]
@@ -63,5 +71,11 @@ impl std::error::Error for InvalidIdError {}
 impl Display for InvalidIdError {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(f, "invalid uuid")
+    }
+}
+
+impl ParamStore for Request {
+    fn get(&self, name: &str) -> via::Result<Id> {
+        self.param(name).parse()
     }
 }

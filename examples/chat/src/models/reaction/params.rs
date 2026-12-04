@@ -73,10 +73,7 @@ impl<'a> TryFrom<&'a Request> for ReactionMemberContext {
         Ok(Self {
             // Copy the foreign keys that join users to channels from the
             // subscription that we fetched during authorization.
-            keys: request
-                .subscription()
-                .map(|sub| sub.to_keys())
-                .or_forbidden()?,
+            keys: request.subscription().or_forbidden()?.to_keys(),
 
             // Extract the thread params from the request URI path.
             params: request.params()?,

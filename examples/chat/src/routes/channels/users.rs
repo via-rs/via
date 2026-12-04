@@ -10,7 +10,9 @@ use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
 use super::Subscriber;
-use crate::models::subscription::{AuthClaims, ChannelSubscription, NewSubscription};
+use crate::models::subscription::{
+    AuthClaims, ChangeSet, ChannelSubscription, NewSubscription, SubscriptionKeys,
+};
 use crate::models::{Channel, Subscription, User};
 use crate::schema::{channels, subscriptions, users};
 use crate::util::{Id, Session, hurry};
@@ -19,10 +21,7 @@ use crate::{Next, Request, Unicorn};
 /// List the participants of the channel.
 async fn index(request: Request, _: Next) -> via::Result {
     // Copy the id of the channel that we loaded in authorization.
-    let channel_id = request
-        .subscription()
-        .map(|sub| *sub.channel_id())
-        .or_forbidden()?;
+    let id = *request.subscription().or_forbidden()?.channel_id();
 
     // Extract pagination arguments from the URI query params.
     let page = request.query::<LimitAndPage<50>>()?;
@@ -30,7 +29,7 @@ async fn index(request: Request, _: Next) -> via::Result {
     // Load a page of participants for this channel.
     let participants = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        Channel::participants(&mut connection, &channel_id, page).await
+        Channel::participants(&mut connection, &id, page).await
     })?;
 
     Response::build().data(&participants)
@@ -39,11 +38,15 @@ async fn index(request: Request, _: Next) -> via::Result {
 /// Invite a user to the channel.
 async fn create(request: Request, _: Next) -> via::Result {
     // A clone of our subscription that was loaded during authorization.
+    // Inviting a user requires a channel mod.
     let ours = request.require(AuthClaims::MODERATE).cloned()?;
 
     // Deserialize a NewSubscription from the request body.
     let (body, app) = request.into_future();
-    let new: NewSubscription = body.timeout_after_secs(2).await?.data()?;
+    let new = body
+        .timeout_after_secs(2)
+        .await?
+        .data::<NewSubscription>()?;
 
     // Checkout a database connection and insert the subscription.
     let theirs = hurry!(async {
@@ -74,49 +77,55 @@ async fn create(request: Request, _: Next) -> via::Result {
 
 /// Find a user by id in this channel.
 async fn show(request: Request, _: Next) -> via::Result {
-    // Copy the id of the channel that we loaded in authorization.
-    let channel_id = request
-        .subscription()
-        .map(|sub| *sub.channel_id())
-        .or_forbidden()?;
+    // Viewing a users profile requires a channel participant.
+    let keys = request.their_keys_as(AuthClaims::participate())?;
 
-    // Parse an Id from the :user-id path parameter.
-    let user_id = request.param("user-id").parse::<Id>()?;
-
-    // Find the user with id = `:user-id`.
+    // Find the user with id = keys.user_id().
     let user = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        Channel::participant(&mut connection, &channel_id, &user_id).await
+        Channel::participant(&mut connection, &keys).await
     })?;
 
     Response::build().data(&user)
 }
 
+/// Update a users auth claims to this channel.
+async fn update(request: Request, _: Next) -> via::Result {
+    // Updating a users auth claims requires a channel admin.
+    let keys = request.their_keys_as(AuthClaims::ADMINISTRATE)?;
+
+    // Aggregate the request body and deserialize a subscription change set.
+    let (body, app) = request.into_future();
+    let change_set = body.timeout_after_secs(2).await?.data::<ChangeSet>()?;
+
+    // Checkout a database connection and update the user subscription.
+    let subscription = hurry!(async {
+        let mut connection = app.database().get().await?;
+        Subscription::update(&mut connection, &keys, change_set).await
+    })?;
+
+    Response::build().data(&subscription)
+}
+
 /// Remove a user from the channel.
 async fn destroy(request: Request, _: Next) -> via::Result {
-    // Copy the id of the channel that we loaded in authorization if the
-    // current user has AuthClaims::MODERATE.
-    let channel_id = request
-        .require(AuthClaims::MODERATE)
-        .map(|subscription| *subscription.channel_id())?;
-
-    // Parse an Id from the :user-id path parameter.
-    let user_id = request.param("user-id").parse::<Id>()?;
+    // Removing a user from the channel requires a channel mod.
+    let keys = request.their_keys_as(AuthClaims::MODERATE)?;
 
     // Checkout a database connection and perform the delete.
-    let id: Id = hurry!(async {
+    let user_id: Id = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        Subscription::destroy(&mut connection, &channel_id, &user_id).await
+        Subscription::destroy(&mut connection, &keys).await
     })?;
 
     // This notification must be dispatched BEFORE the response is generated.
     //
-    // The user with the `id = :user-id` will stop receiving state change
+    // The user with the `id = user_id` will stop receiving state change
     // notifications over their websocket connnection.
     request
         .app()
         .pubsub()
-        .dispatch(OurEvent::deregister(Some(user_id), id));
+        .dispatch(OurEvent::deregister(Some(user_id), *keys.channel_id()));
 
     Response::build().status(StatusCode::NO_CONTENT).finish()
 }

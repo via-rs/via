@@ -141,8 +141,9 @@ fn routes(home: via::Route<Unicorn>) {
                         .route("/:reaction-id", reactions::member());
                 });
 
-            // The ./channels/:channel-id/users route.
-            path.route("/users", via::get(channels::users));
+            // The ./channels/:channel-id/users resource.
+            path.route("/users", channels::users::collection())
+                .route("/:user-id", channels::users::member());
         });
 
     // The /api/users resource.

@@ -41,8 +41,8 @@ pub async fn login(request: Request, _: Next) -> via::Result {
     } else {
         // Build a response with the auth error as json.
         let mut response = Response::build()
-            .status(StatusCode::UNAUTHORIZED)
-            .errors(via::err!(401, "unauthorized"))?;
+            .status(StatusCode::FORBIDDEN)
+            .errors(via::err!(403, "forbidden"))?;
 
         // Instruct the client to delete their session cookie.
         request.app().logout(&mut response);

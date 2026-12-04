@@ -200,8 +200,18 @@ impl NewSubscription {
         }
     }
 
+    pub fn can_participate(&self) -> bool {
+        self.claims.contains(AuthClaims::participate())
+    }
+
     pub fn requires_admin(&self) -> bool {
         self.claims.bits() > PARTICIPATE_BITS
+    }
+}
+
+impl ChangeSet {
+    pub fn can_participate(&self) -> bool {
+        self.claims.contains(AuthClaims::participate())
     }
 }
 

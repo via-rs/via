@@ -1,0 +1,2 @@
+ALTER TABLE subscriptions
+DROP CONSTRAINT claims_require_participation;

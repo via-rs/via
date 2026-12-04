@@ -20,6 +20,9 @@ use crate::util::Id;
 
 type JoinChannels = InnerJoin<subscriptions::table, channels::table>;
 
+/// The flags that are set for every subscription.
+const PARTICIPATE_BITS: i32 = AuthClaims::READ.bits() | AuthClaims::WRITE.bits();
+
 #[derive(Clone, Serialize)]
 pub struct AuthorizedSubscription(ChannelSubscription);
 
@@ -195,6 +198,10 @@ impl NewSubscription {
             user_id,
             claims: AuthClaims::admin(),
         }
+    }
+
+    pub fn requires_admin(&self) -> bool {
+        self.claims.bits() > PARTICIPATE_BITS
     }
 }
 

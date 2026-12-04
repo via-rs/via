@@ -48,6 +48,12 @@ async fn create(request: Request, _: Next) -> via::Result {
         .await?
         .data::<NewSubscription>()?;
 
+    // If there are auth claims included with the new subscription, confirm that
+    // the current user has the ability to escalate permissions.
+    if new.requires_admin() && !ours.has(AuthClaims::ADMINISTRATE) {
+        via::deny!(403, "escalating permissions requires a channel admin");
+    }
+
     // Checkout a database connection and insert the subscription.
     let theirs = hurry!(async {
         let mut connection = app.database().get().await?;

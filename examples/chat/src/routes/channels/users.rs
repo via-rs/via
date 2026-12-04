@@ -118,10 +118,20 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     // Removing a user from the channel requires a channel mod.
     let keys = request.their_keys_as(AuthClaims::MODERATE)?;
 
+    // Our own auth claims bits. We include these in the delete statement
+    // to properly enfore the permissions hierarchy.
+    let Some(claims_bits) = request
+        .subscription()
+        .map(|subscription| subscription.bits())
+    else {
+        std::hint::cold_path(); // Practically unreachable.
+        via::deny!(403, "forbidden");
+    };
+
     // Checkout a database connection and perform the delete.
     let user_id: Id = hurry!(async {
         let mut connection = request.app().database().get().await?;
-        Subscription::destroy(&mut connection, &keys).await
+        Subscription::destroy(&mut connection, &keys, claims_bits).await
     })?;
 
     // This notification must be dispatched BEFORE the response is generated.

@@ -212,6 +212,7 @@ impl ChannelSubscription {
             pub fn user_id(&self) -> &Id;
 
             fn has(&self, claims: AuthClaims) -> bool;
+            fn bits(&self) -> i32;
         }
     }
 
@@ -246,6 +247,7 @@ impl AuthorizedSubscription {
             pub fn channel_id(&self) -> &Id;
             pub fn user_id(&self) -> &Id;
             pub fn has(&self, claims: AuthClaims) -> bool;
+            pub fn bits(&self) -> i32;
         }
     }
 
@@ -266,6 +268,12 @@ impl AuthorizedSubscription {
 }
 
 impl Subscription {
+    delegate! {
+        to self.claims {
+            fn bits(&self) -> i32;
+        }
+    }
+
     pub fn create<'a>(
         connection: &'a mut Connection<'_>,
         channel_id: &'a Id,
@@ -296,10 +304,12 @@ impl Subscription {
     pub fn destroy<'a>(
         connection: &'a mut Connection<'_>,
         keys: &'a SubscriptionKeys,
+        bits: i32,
     ) -> impl Future<Output = via::Result<Id>> + 'a {
         let by_channel_and_user = subscriptions::channel_id
             .eq(&keys.channel_id)
-            .and(subscriptions::user_id.eq(&keys.user_id));
+            .and(subscriptions::user_id.eq(&keys.user_id))
+            .and(subscriptions::claims.le(bits));
 
         diesel::delete(subscriptions::table)
             .filter(by_channel_and_user)

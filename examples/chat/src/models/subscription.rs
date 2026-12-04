@@ -20,6 +20,9 @@ use crate::util::Id;
 
 type JoinChannels = InnerJoin<subscriptions::table, channels::table>;
 
+/// The flags that are set for every subscription.
+const PARTICIPATE_BITS: i32 = AuthClaims::READ.bits() | AuthClaims::WRITE.bits();
+
 #[derive(Clone, Serialize)]
 pub struct AuthorizedSubscription(ChannelSubscription);
 
@@ -43,20 +46,19 @@ pub struct Subscription {
     updated_at: OffsetDateTime,
 }
 
-#[derive(Clone, Deserialize, Insertable)]
+#[derive(Deserialize, Insertable)]
 #[diesel(table_name = subscriptions)]
-#[serde(rename_all = "camelCase")]
 pub struct NewSubscription {
-    pub channel_id: Option<Id>,
-    pub user_id: Id,
-    pub claims: AuthClaims,
+    #[serde(rename = "userId")]
+    user_id: Id,
+
+    #[serde(default = "AuthClaims::participate")]
+    claims: AuthClaims,
 }
 
 #[derive(AsChangeset, Deserialize)]
 #[diesel(table_name = subscriptions)]
-#[serde(rename_all = "camelCase")]
 pub struct ChangeSet {
-    user_id: Id,
     claims: AuthClaims,
 }
 
@@ -65,10 +67,10 @@ pub struct ChangeSet {
 pub struct ChannelSubscription {
     #[diesel(embed)]
     #[serde(flatten)]
-    channel: Channel,
+    pub(super) channel: Channel,
 
     #[diesel(embed)]
-    subscription: Subscription,
+    pub(super) subscription: Subscription,
 }
 
 #[derive(Queryable, Selectable, Serialize)]
@@ -89,12 +91,33 @@ pub struct SubscriptionKeys {
 }
 
 bitflags! {
+    /// Flags that represent the permissions that a user has in a channel.
+    ///
+    /// The base set of permissions, colloquially known as participation are
+    /// `AuthClaims::READ | AuthClaims::WRITE`. Every user with access to a
+    /// channel has these permissions.
+    ///
+    /// Although every user with a subscription to a channel has permissions to
+    /// read, write, and react it's threads--the flags are separate for the
+    /// sake of backwards compatibility.
+    ///
+    /// This way, if an application developer decides to implement readonly
+    /// access to a channel (i.e previewing a "public" channel)--they can
+    /// easily do so.
     #[derive(AsExpression, Clone, Debug, Deserialize, FromSqlRow, Serialize)]
     #[diesel(sql_type = sql_types::Integer)]
     pub struct AuthClaims: i32 {
+        // Can read threads in the channel.
         const READ         = 1 << 1;
+
+        // Can write and react to threads in the channel.
         const WRITE        = 1 << 2;
+
+        /// Can add or remove users from the channel.
         const MODERATE     = 1 << 3;
+
+        /// Can perform all the actions of `AuthClaims::MODERATE` as well as
+        /// delete or rename the channel.
         const ADMINISTRATE = 1 << 4;
     }
 }
@@ -141,6 +164,20 @@ pub async fn fetch(
     Ok(AuthorizedSubscription(subscription))
 }
 
+impl AuthClaims {
+    pub fn participate() -> Self {
+        Self::READ | Self::WRITE
+    }
+
+    fn admin() -> Self {
+        Self::moderate() | Self::ADMINISTRATE
+    }
+
+    fn moderate() -> Self {
+        Self::participate() | Self::MODERATE
+    }
+}
+
 impl FromSql<sql_types::Integer, Pg> for AuthClaims {
     fn from_sql(bytes: PgValue<'_>) -> deserialize::Result<Self> {
         i32::from_sql(bytes).map(Self::from_bits_truncate)
@@ -155,17 +192,48 @@ impl ToSql<sql_types::Integer, Pg> for AuthClaims {
 
 impl NewSubscription {
     /// Subscribe user_id to channel_id with all auth claims.
-    ///
-    pub fn admin(user_id: Id, channel_id: Id) -> Self {
+    #[inline]
+    pub(super) fn admin(user_id: Id) -> Self {
         Self {
             user_id,
-            channel_id: Some(channel_id),
-            claims: AuthClaims::all(),
+            claims: AuthClaims::admin(),
         }
+    }
+
+    pub fn can_participate(&self) -> bool {
+        self.claims.contains(AuthClaims::participate())
+    }
+
+    pub fn requires_admin(&self) -> bool {
+        self.claims.bits() > PARTICIPATE_BITS
+    }
+}
+
+impl ChangeSet {
+    pub fn can_participate(&self) -> bool {
+        self.claims.contains(AuthClaims::participate())
     }
 }
 
 impl ChannelSubscription {
+    delegate! {
+        to self.subscription {
+            pub fn channel_id(&self) -> &Id;
+            pub fn user_id(&self) -> &Id;
+
+            fn has(&self, claims: AuthClaims) -> bool;
+            fn bits(&self) -> i32;
+        }
+    }
+
+    #[inline]
+    pub fn new(channel: Channel, subscription: Subscription) -> Self {
+        Self {
+            channel,
+            subscription,
+        }
+    }
+
     pub async fn participating(connection: &mut Connection<'_>, user: Id) -> ws::Result<Vec<Id>> {
         let query = subscriptions::table
             .inner_join(channels::table)
@@ -185,10 +253,11 @@ impl ChannelSubscription {
 
 impl AuthorizedSubscription {
     delegate! {
-        to self.subscription() {
-            pub fn is_admin(&self) -> bool;
+        to self.inner() {
             pub fn channel_id(&self) -> &Id;
             pub fn user_id(&self) -> &Id;
+            pub fn has(&self, claims: AuthClaims) -> bool;
+            pub fn bits(&self) -> i32;
         }
     }
 
@@ -199,25 +268,77 @@ impl AuthorizedSubscription {
         }
     }
 
-    #[inline]
-    fn subscription(&self) -> &Subscription {
-        &self.0.subscription
+    pub fn into_channel(self) -> Channel {
+        self.0.channel
+    }
+
+    fn inner(&self) -> &ChannelSubscription {
+        &self.0
     }
 }
 
 impl Subscription {
-    fn is_admin(&self) -> bool {
-        self.claims.contains(AuthClaims::ADMINISTRATE)
+    delegate! {
+        to self.claims {
+            fn bits(&self) -> i32;
+        }
+    }
+
+    pub fn create<'a>(
+        connection: &'a mut Connection<'_>,
+        channel_id: &'a Id,
+        values: &'a NewSubscription,
+    ) -> impl Future<Output = via::Result<Self>> + 'a {
+        diesel::insert_into(subscriptions::table)
+            .values((values, subscriptions::channel_id.eq(channel_id)))
+            .returning(Self::as_returning())
+            .get_result_async(connection)
+    }
+
+    pub fn update<'a>(
+        connection: &'a mut Connection<'_>,
+        keys: &'a SubscriptionKeys,
+        change_set: ChangeSet,
+    ) -> impl Future<Output = via::Result<Self>> + 'a {
+        let by_channel_and_user = subscriptions::channel_id
+            .eq(&keys.channel_id)
+            .and(subscriptions::user_id.eq(&keys.user_id));
+
+        diesel::update(subscriptions::table)
+            .filter(by_channel_and_user)
+            .set(change_set)
+            .returning(Self::as_returning())
+            .get_result_async(connection)
+    }
+
+    pub fn destroy<'a>(
+        connection: &'a mut Connection<'_>,
+        keys: &'a SubscriptionKeys,
+        bits: i32,
+    ) -> impl Future<Output = via::Result<Id>> + 'a {
+        let by_channel_and_user = subscriptions::channel_id
+            .eq(&keys.channel_id)
+            .and(subscriptions::user_id.eq(&keys.user_id))
+            .and(subscriptions::claims.le(bits));
+
+        diesel::delete(subscriptions::table)
+            .filter(by_channel_and_user)
+            .returning(subscriptions::user_id)
+            .get_result_async(connection)
     }
 
     #[inline]
-    fn channel_id(&self) -> &Id {
+    pub fn channel_id(&self) -> &Id {
         &self.channel_id
     }
 
     #[inline]
-    fn user_id(&self) -> &Id {
+    pub fn user_id(&self) -> &Id {
         &self.user_id
+    }
+
+    pub fn has(&self, claims: AuthClaims) -> bool {
+        self.claims.contains(claims)
     }
 }
 

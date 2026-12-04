@@ -1,21 +1,25 @@
+pub mod users;
+
 via::resource!(app = Unicorn, guard = collection);
 
 use diesel::{BoolExpressionMethods, ExpressionMethods, Identifiable, QueryDsl};
 use http::StatusCode;
 use std::ops::ControlFlow;
 use tokio::task::coop;
+use via::request::params::PathParam;
 use via::{Payload, Response, ResultExt};
 use via_diesel::paginate::PER_PAGE;
 use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
 use crate::models::subscription::{
-    self, AuthorizedSubscription, ChannelSubscription, SubscriptionKeys,
+    self, AuthClaims, AuthorizedSubscription, ChannelSubscription, SubscriptionKeys,
 };
 use crate::models::thread::{self, ThreadDetails, ThreadWithUser};
 use crate::models::{Channel, ChannelWithThreads, Reaction};
+use crate::routes::chat::Notification;
 use crate::schema::{channels, subscriptions, threads};
-use crate::util::{Id, Session, hurry};
+use crate::util::{Id, ParamStore, Session, hurry};
 use crate::{Next, Request, Unicorn};
 
 #[derive(Clone)]
@@ -27,6 +31,32 @@ pub trait Subscriber {
     /// When `Some`, the current user has the minimum claims required to
     /// participate.
     fn subscription(&self) -> Option<&AuthorizedSubscription>;
+
+    /// Returns the request subscription if the provided `claims` are set.
+    ///
+    /// If there is no channel subscription associated with the request or
+    /// `claims` are not set, 403 Forbidden.
+    fn require(&self, claims: AuthClaims) -> via::Result<&AuthorizedSubscription> {
+        match self.subscription() {
+            Some(subscription) if subscription.has(claims) => Ok(subscription),
+            _ => Err(via::err!(403, "forbidden")),
+        }
+    }
+
+    /// Returns the foreign keys to the users subscription referenced by the URI
+    /// path parameters if the current users subscription has the provided auth
+    /// claims.
+    fn their_keys_as(&self, claims: AuthClaims) -> via::Result<SubscriptionKeys>
+    where
+        Self: ParamStore,
+    {
+        self.require(claims).and_then(|subscription| {
+            Ok(SubscriptionKeys::new(
+                self.get("user-id")?,
+                *subscription.channel_id(),
+            ))
+        })
+    }
 }
 
 /// List the channels to which the current user is subscribed.
@@ -61,20 +91,27 @@ async fn create(request: Request, _: Next) -> via::Result {
     let (body, app) = request.into_future();
     let new_channel = body.timeout_after_secs(2).await?.data()?;
 
-    // Insert the channel and associate it to the current user.
-    let channel = hurry!(async {
+    // Insert the channel and subscribe the current user with AuthClaims::ADMIN.
+    let subscription = hurry!(async {
         let mut connection = app.database().get().await?;
         Channel::create(&mut connection, me, new_channel).await
+        //                               ^^  ^^^^^^^^^^^
+        // Prefer copying and moves. Creating a channel requires 2 round trips
+        // to the database.
     })?;
 
     // Dispatch the "register" event so the current user receives update
     // notifications for changes that occur in `channel`.
     //
     // This notification must be dispatched before the response is generated.
-    let event = OurEvent::register(Some(me), *channel.id());
-    app.pubsub().dispatch(event);
+    app.pubsub().dispatch(OurEvent::register(
+        Some(*subscription.user_id()),
+        *subscription.channel_id(),
+    ));
 
-    Response::build().status(StatusCode::CREATED).data(&channel)
+    Response::build()
+        .status(StatusCode::CREATED)
+        .data(&subscription)
 }
 
 pub async fn authorization(mut request: Request, next: Next) -> via::Result {
@@ -100,7 +137,7 @@ pub async fn authorization(mut request: Request, next: Next) -> via::Result {
 /// Find a channel by id.
 async fn show(request: Request, _: Next) -> via::Result {
     // Clone the subscription we loaded during authorization.
-    let subscription = request.subscription().cloned().or_forbidden()?;
+    let subscription = request.subscription().or_forbidden().cloned()?;
 
     // Preemptively free up stack space.
     // This route requires multiple round trips to the database.
@@ -130,12 +167,8 @@ async fn show(request: Request, _: Next) -> via::Result {
 
 /// Update a channel by id. Admin permissions are required.
 async fn update(request: Request, _: Next) -> via::Result {
-    // Copy the id of the channel that we loaded in authorization if the
-    // current user has AuthClaims::ADMINISTRATE.
-    let id = request
-        .subscription()
-        .and_then(|sub| sub.is_admin().then(|| *sub.channel_id()))
-        .or_forbidden()?;
+    // Copy the id of the channel that we loaded in authorization.
+    let id = *request.require(AuthClaims::ADMINISTRATE)?.channel_id();
 
     // Aggregate the request body and deserialize a channel change set.
     let (body, app) = request.into_future();
@@ -154,10 +187,7 @@ async fn update(request: Request, _: Next) -> via::Result {
 async fn destroy(request: Request, _: Next) -> via::Result {
     // Copy the id of the channel that we loaded in authorization if the
     // current user has AuthClaims::ADMINISTRATE.
-    let id = request
-        .subscription()
-        .and_then(|sub| sub.is_admin().then(|| *sub.channel_id()))
-        .or_forbidden()?;
+    let id = *request.require(AuthClaims::ADMINISTRATE)?.channel_id();
 
     // Checkout a database connection and perform the delete.
     let id: Id = hurry!(async {
@@ -179,32 +209,10 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     Response::build().status(StatusCode::NO_CONTENT).finish()
 }
 
-/// List the participants of the channel.
-pub async fn users(request: Request, _: Next) -> via::Result {
-    // Copy the id of the channel that we loaded in authorization.
-    let id = request
-        .subscription()
-        .map(|sub| *sub.channel_id())
-        .or_forbidden()?;
-
-    // Extract pagination arguments from the URI query params.
-    let page = request.query::<LimitAndPage<50>>()?;
-
-    // Load a page of participants for this channel.
-    let participants = hurry!(async {
-        let mut connection = request.app().database().get().await?;
-        Channel::participants(&mut connection, &id, page).await
-    })?;
-
-    Response::build().data(&participants)
-}
-
 impl Subscriber for Request {
     fn subscription(&self) -> Option<&AuthorizedSubscription> {
-        if let Some(Protected(subscription)) = self.extensions().get() {
-            Some(subscription)
-        } else {
-            None
-        }
+        self.extensions()
+            .get::<Protected>()
+            .map(|extension| &extension.0)
     }
 }

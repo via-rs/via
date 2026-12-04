@@ -22,25 +22,33 @@ use crate::{Next, Request};
 /// response is returned.
 pub async fn login(request: Request, _: Next) -> via::Result {
     // Deny the request if it comes from an authenticated user.
-    if request.me().is_ok() {
-        via::deny!(403, "session already exists");
+    if request.me().is_err() {
+        // Read the request body and then deserialize AuthParams from the
+        // "data" field of the JSON object in the request body.
+        let (body, app) = request.into_future();
+        let params = body.timeout_after_secs(2).await?.be_z_data()?;
+        //                                             ^^^^^^^^^
+        // Best-effort zeroization of the original request body containing the
+        // plain text password prevents a secret from lingering in memory.
+
+        // Find the user with the matching set of credentials.
+        let user = hurry!(async {
+            let mut connection = app.database().get().await?;
+            User::authenticate(&mut connection, params).await
+        })?;
+
+        app.login(&user)
+    } else {
+        // Build a response with the auth error as json.
+        let mut response = Response::build()
+            .status(StatusCode::FORBIDDEN)
+            .errors(via::err!(403, "forbidden"))?;
+
+        // Instruct the client to delete their session cookie.
+        request.app().logout(&mut response);
+
+        Ok(response)
     }
-
-    // Read the request body and then deserialize AuthParams from the
-    // "data" field of the JSON object in the request body.
-    let (body, app) = request.into_future();
-    let params = body.timeout_after_secs(2).await?.be_z_data()?;
-    //                                             ^^^^^^^^^
-    // Best-effort zeroization of the original request body containing the
-    // plain text password prevents a secret from lingering in memory.
-
-    // Find the user with the matching set of credentials.
-    let user = hurry!(async {
-        let mut connection = app.database().get().await?;
-        User::authenticate(&mut connection, params).await
-    })?;
-
-    app.login(&user)
 }
 
 /// Ends the session associated with the request.

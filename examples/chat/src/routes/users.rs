@@ -6,7 +6,11 @@
 //! After an account is created, the response updates the session cookie to
 //! authenticate the new user.
 
-via::resource!(app = Unicorn, guard = member, only = [create, member]);
+via::resource!(
+    app = Unicorn,
+    only = [create, update, destroy],
+    guard = member,
+);
 
 use diesel::{ExpressionMethods, Identifiable, QueryDsl};
 use http::StatusCode;
@@ -43,24 +47,6 @@ async fn create(request: Request, _: Next) -> via::Result {
 
     // Refresh the session and generate a response.
     app.login(&user)
-}
-
-/// Find a user by id.
-async fn show(request: Request, _: Next) -> via::Result {
-    // Parse an Id from the :user-id path parameter.
-    let id = request.param("user-id").parse::<Id>()?;
-
-    // Find the user with id = `:user-id`.
-    let user = hurry!(async {
-        let mut connection = request.app().database().get().await?;
-
-        User::query()
-            .filter(users::id.eq(&id))
-            .first_async(&mut connection)
-            .await
-    })?;
-
-    Response::build().data(&user)
 }
 
 /// Update a user by id.

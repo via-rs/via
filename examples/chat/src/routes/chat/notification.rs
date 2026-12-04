@@ -25,6 +25,9 @@ pub enum Notification {
 
     NewReaction(ReactionWithUser),
     DeleteReaction { id: Id },
+
+    JoinChannel { id: Id },
+    LeaveChannel { id: Id },
 }
 
 impl Relay for OurEvent<Id, Notification> {

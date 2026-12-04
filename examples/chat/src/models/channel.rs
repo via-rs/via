@@ -7,12 +7,11 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 
-use super::subscription::{
-    AuthorizedSubscription, NewSubscription, UserSubscription, can_participate,
-};
+use super::subscription::{self, AuthorizedSubscription, NewSubscription, UserSubscription};
 use super::thread::ThreadDetails;
 use crate::app::Connection;
-use crate::models::user;
+use crate::models::subscription::SubscriptionKeys;
+use crate::models::{ChannelSubscription, Subscription, user};
 use crate::schema::{channels, subscriptions, users};
 use crate::util::Id;
 
@@ -61,25 +60,25 @@ impl Channel {
     pub fn create<'a>(
         connection: &'a mut Connection,
         owner_id: Id,
-        init: NewChannel,
-    ) -> impl Future<Output = via::Result<Self>> + 'a {
+        values: NewChannel,
+    ) -> impl Future<Output = via::Result<ChannelSubscription>> + 'a {
         use diesel_async::AsyncConnection;
 
         connection.transaction(async move |trx| {
             // Insert the channel into the channels table.
             let channel = diesel::insert_into(channels::table)
-                .values(init)
+                .values(values)
                 .returning(Channel::as_returning())
                 .get_result_async(trx)
                 .await?;
 
-            // Associate the active user to the channel as an admin.
-            diesel::insert_into(subscriptions::table)
-                .values(NewSubscription::admin(owner_id, *channel.id()))
-                .execute_async(trx)
-                .await?;
+            // Subscribe the current user to channel with AuthClaims::ADMIN.
+            let subscription = {
+                let values = NewSubscription::admin(owner_id);
+                Subscription::create(trx, &channel.id, &values).await?
+            };
 
-            Ok(channel)
+            Ok(ChannelSubscription::new(channel, subscription))
         })
     }
 
@@ -103,22 +102,45 @@ impl Channel {
             .await
     }
 
-    pub fn participants(
-        connection: &mut Connection<'_>,
-        id: &Id,
+    /// List the participants in the channel with id = id.
+    pub fn participants<'a>(
+        connection: &'a mut Connection<'_>,
+        id: &'a Id,
         page: LimitAndPage<50>,
-    ) -> impl Future<Output = via::Result<Vec<UserSubscription>>> {
+    ) -> impl Future<Output = via::Result<Vec<UserSubscription>>> + 'a {
         subscriptions::table
             .inner_join(users::table)
             .select(UserSubscription::as_select())
-            .filter(subscriptions::channel_id.eq(id).and(can_participate()))
+            .filter(
+                subscriptions::channel_id
+                    .eq(id)
+                    .and(subscription::can_participate()),
+            )
             .order(user::by_username_asc())
             .page(page)
             .load_async(connection)
     }
+
+    /// Find a participant in the channel.
+    pub fn participant<'a>(
+        connection: &'a mut Connection<'_>,
+        keys: &'a SubscriptionKeys,
+    ) -> impl Future<Output = via::Result<UserSubscription>> + 'a {
+        let by_channel_user_and_claims = subscriptions::channel_id
+            .eq(keys.channel_id())
+            .and(subscriptions::user_id.eq(keys.user_id()))
+            .and(subscription::can_participate());
+
+        subscriptions::table
+            .inner_join(users::table)
+            .select(UserSubscription::as_select())
+            .filter(by_channel_user_and_claims)
+            .first_async(connection)
+    }
 }
 
 impl ChannelWithThreads {
+    #[inline]
     pub fn new(subscription: AuthorizedSubscription, threads: Vec<ThreadDetails>) -> Self {
         Self {
             subscription,

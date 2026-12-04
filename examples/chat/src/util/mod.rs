@@ -5,7 +5,7 @@ mod id;
 mod timestamp;
 
 pub(crate) use hurry::hurry;
-pub use id::Id;
+pub use id::{Id, ParamStore};
 pub use session::{Authenticator, Session};
 pub use timestamp::Iso8601;
 

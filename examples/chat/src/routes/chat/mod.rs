@@ -197,16 +197,22 @@ async fn recv_peer_event(
 
         // The user was invited to a channel.
         PeerEvent::Register(interest) => {
-            log!(info(chat = 1), "joining channel {}", interest);
             scope.register(interest);
-            Ok(())
+
+            let notification = Notification::JoinChannel { id: interest };
+            let message = serde_json::to_string(&notification).or_continue()?;
+
+            client.send(message).await
         }
 
         // The user was removed from a channel.
-        PeerEvent::Deregister(ref interest) => {
-            log!(info(chat = 1), "leaving channel {}", interest);
-            scope.deregister(interest);
-            Ok(())
+        PeerEvent::Deregister(interest) => {
+            scope.deregister(&interest);
+
+            let notification = Notification::LeaveChannel { id: interest };
+            let message = serde_json::to_string(&notification).or_continue()?;
+
+            client.send(message).await
         }
     }
 }

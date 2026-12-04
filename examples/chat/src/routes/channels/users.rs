@@ -1,4 +1,4 @@
-via::resource!(app = Unicorn, only = [collection, show, destroy]);
+via::resource!(app = Unicorn);
 
 use diesel::{BoolExpressionMethods, ExpressionMethods, Identifiable, QueryDsl};
 use http::StatusCode;

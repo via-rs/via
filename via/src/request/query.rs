@@ -26,10 +26,6 @@ pub struct QueryParamsIter<'a> {
     iter: SplitDecodeInclusive<'a>,
 }
 
-pub struct QueryEntry<'a> {
-    value: Cow<'a, str>,
-}
-
 enum MaybeDecoded {
     Unencoded(usize, usize),
     Decoded(Vec<u8>),
@@ -58,7 +54,6 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            println!("@ = {}", self.value);
             match self.bytes.next() {
                 opt @ (Some(&b'&') | None) => {
                     let chunk = match self.state {
@@ -111,13 +106,12 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
                     match self.state {
                         MaybeDecoded::Unencoded(start, end) => {
-                            let mut chunk = Vec::with_capacity(self.value.len());
+                            let mut chunk = vec![decoded];
 
                             if let Some(slice) = self.value.get(start..end) {
                                 chunk.extend_from_slice(slice.as_bytes());
+                                chunk.rotate_left(1);
                             }
-
-                            chunk.push(decoded);
 
                             self.state = MaybeDecoded::Decoded(chunk);
                         }

@@ -31,10 +31,8 @@ struct SplitDecodeInclusive<'a> {
 }
 
 macro_rules! continue_if_empty {
-    ($item:expr, $chunk:expr, |$value:ident| $ctor:expr) => {
-        let $value = $chunk;
-
-        if $value.is_empty() {
+    ($item:expr, $chunk:expr, || $ctor:expr) => {
+        if $chunk.is_empty() {
             if $item.is_none() {
                 return None;
             }
@@ -60,9 +58,9 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                         self.index += 1;
                         state = MaybeDecoded::Unencoded(self.index);
 
-                        continue_if_empty!(this, chunk, |value| {
+                        continue_if_empty!(this, chunk, || {
                             QueryEntry {
-                                value: Cow::Borrowed(value),
+                                value: Cow::Borrowed(chunk),
                                 eq_at: separator,
                             }
                         });
@@ -75,9 +73,9 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                                 self.index += 1;
                                 state = MaybeDecoded::Unencoded(self.index);
 
-                                continue_if_empty!(this, chunk, |value| {
+                                continue_if_empty!(this, chunk.as_str(), || {
                                     QueryEntry {
-                                        value: Cow::Owned(value),
+                                        value: Cow::Owned(chunk),
                                         eq_at: separator,
                                     }
                                 });

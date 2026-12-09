@@ -7,6 +7,7 @@ pub type QueryParamRange = [Option<usize>; 2];
 
 pub struct QueryEntry<'a> {
     value: Cow<'a, str>,
+    eq_at: Option<usize>,
 }
 
 pub struct QueryParser<'a> {
@@ -25,9 +26,8 @@ enum MaybeDecoded {
 
 struct SplitDecodeInclusive<'a> {
     value: &'a str,
-    state: MaybeDecoded,
-    index: usize,
     bytes: slice::Iter<'a, u8>,
+    index: usize,
 }
 
 macro_rules! continue_if_empty {
@@ -48,18 +48,22 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
     type Item = Result<QueryEntry<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let mut separator = None;
+        let mut state = MaybeDecoded::Unencoded(self.index);
+
         loop {
             match self.bytes.next() {
-                this @ (Some(&b'&') | None) => match self.state {
+                this @ (Some(&b'&') | None) => match state {
                     MaybeDecoded::Unencoded(start) => {
                         let chunk = self.value.get(start..self.index)?;
 
                         self.index += 1;
-                        self.state = MaybeDecoded::Unencoded(self.index);
+                        state = MaybeDecoded::Unencoded(self.index);
 
                         continue_if_empty!(this, chunk, |value| {
                             QueryEntry {
                                 value: Cow::Borrowed(value),
+                                eq_at: separator,
                             }
                         });
                     }
@@ -69,11 +73,12 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                         match String::from_utf8(input) {
                             Ok(chunk) => {
                                 self.index += 1;
-                                self.state = MaybeDecoded::Unencoded(self.index);
+                                state = MaybeDecoded::Unencoded(self.index);
 
                                 continue_if_empty!(this, chunk, |value| {
                                     QueryEntry {
                                         value: Cow::Owned(value),
+                                        eq_at: separator,
                                     }
                                 });
                             }
@@ -97,7 +102,7 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                     let end = self.index;
                     self.index += 3;
 
-                    match self.state {
+                    match state {
                         MaybeDecoded::Unencoded(start) => {
                             let mut chunk = Vec::with_capacity(self.value.len());
 
@@ -107,19 +112,30 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
                             chunk.push(decoded);
 
-                            self.state = MaybeDecoded::Decoded(chunk);
+                            state = MaybeDecoded::Decoded(chunk);
                         }
                         MaybeDecoded::Decoded(ref mut chunk) => {
                             chunk.push(decoded);
                         }
                     }
                 }
-                Some(byte) => {
-                    self.index += 1;
+                Some(&byte) => {
+                    match &mut state {
+                        MaybeDecoded::Unencoded(start) => {
+                            if byte == b'=' && separator.is_none() {
+                                separator = Some(self.index - *start);
+                            }
+                        }
+                        MaybeDecoded::Decoded(bytes) => {
+                            if byte == b'=' && separator.is_none() {
+                                separator = Some(bytes.len());
+                            }
 
-                    if let MaybeDecoded::Decoded(bytes) = &mut self.state {
-                        bytes.push(*byte);
+                            bytes.push(byte);
+                        }
                     }
+
+                    self.index += 1;
                 }
             };
         }
@@ -128,12 +144,13 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
 impl<'a> QueryEntry<'a> {
     fn split(&self) -> (&str, Option<&str>) {
-        let value = self.value();
-
-        match value.split_once('=') {
-            Some(("", "")) | None => (value, None),
-            Some((k, "")) => (k, None),
-            Some((k, v)) => (k, Some(v)),
+        match self
+            .eq_at
+            .and_then(|mid| self.value().split_at_checked(mid))
+        {
+            Some((name, "" | "=")) => (name, None),
+            Some((name, value)) => (name, Some(&value[1..])),
+            None => (self.value(), None),
         }
     }
 
@@ -219,9 +236,8 @@ impl<'a> QueryParamsIter<'a> {
         Self {
             iter: SplitDecodeInclusive {
                 value,
-                state: MaybeDecoded::Unencoded(0),
-                index: 0,
                 bytes: value.as_bytes().iter(),
+                index: 0,
             },
         }
     }

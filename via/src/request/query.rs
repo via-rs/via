@@ -1,17 +1,9 @@
-use percent_encoding::{PercentDecode, after_percent_sign, percent_decode_str};
-use std::{
-    borrow::Cow,
-    mem, slice,
-    str::{SplitInclusive, Utf8Error},
-    string::FromUtf8Error,
-};
+use percent_encoding::{after_percent_sign, percent_decode_str};
+use std::{borrow::Cow, mem, slice};
 
-use crate::{Error, ResultExt, deny, err};
+use crate::Error;
 
 pub type QueryParamRange = [Option<usize>; 2];
-
-#[derive(Clone, Debug, Hash, PartialEq)]
-pub struct Qs<'a>(&'a str);
 
 pub struct QueryEntry<'a> {
     value: Cow<'a, str>,
@@ -27,26 +19,29 @@ pub struct QueryParamsIter<'a> {
 }
 
 enum MaybeDecoded {
-    Unencoded(usize, usize),
+    Unencoded(usize),
     Decoded(Vec<u8>),
 }
 
 struct SplitDecodeInclusive<'a> {
     value: &'a str,
     state: MaybeDecoded,
+    index: usize,
     bytes: slice::Iter<'a, u8>,
 }
 
-impl MaybeDecoded {
-    fn unencoded(at: usize) -> Self {
-        Self::Unencoded(at, at)
-    }
+macro_rules! continue_if_empty {
+    ($item:expr, $chunk:expr, |$value:ident| $ctor:expr) => {
+        let $value = $chunk;
 
-    fn push(&mut self, byte: u8) {
-        if let MaybeDecoded::Decoded(chunk) = self {
-            chunk.push(byte);
+        if $value.is_empty() {
+            if $item.is_none() {
+                return None;
+            }
+        } else {
+            return Some(Ok($ctor));
         }
-    }
+    };
 }
 
 impl<'a> Iterator for SplitDecodeInclusive<'a> {
@@ -55,57 +50,55 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             match self.bytes.next() {
-                opt @ (Some(&b'&') | None) => {
-                    let chunk = match self.state {
-                        MaybeDecoded::Unencoded(start, end) => {
-                            let value = self.value.get(start..end)?;
-                            self.state = MaybeDecoded::unencoded(end + 1);
+                this @ (Some(&b'&') | None) => match self.state {
+                    MaybeDecoded::Unencoded(start) => {
+                        let chunk = self.value.get(start..self.index)?;
 
+                        self.index += 1;
+                        self.state = MaybeDecoded::Unencoded(self.index);
+
+                        continue_if_empty!(this, chunk, |value| {
                             QueryEntry {
                                 value: Cow::Borrowed(value),
                             }
-                        }
-                        MaybeDecoded::Decoded(ref mut bytes) => {
-                            match str::from_utf8(bytes.as_slice()) {
-                                Ok(decoded) => {
-                                    let string = decoded.to_owned();
+                        });
+                    }
+                    MaybeDecoded::Decoded(ref mut bytes) => {
+                        let input = mem::take(bytes);
 
-                                    bytes.clear();
+                        match String::from_utf8(input) {
+                            Ok(chunk) => {
+                                self.index += 1;
+                                self.state = MaybeDecoded::Unencoded(self.index);
 
+                                continue_if_empty!(this, chunk, |value| {
                                     QueryEntry {
-                                        value: Cow::Owned(string),
+                                        value: Cow::Owned(value),
                                     }
-                                }
-                                Err(error) => {
-                                    let error = crate::err!(400, "{}", &error);
-                                    self.state = MaybeDecoded::Decoded(vec![]);
+                                });
+                            }
+                            Err(error) => {
+                                let error = crate::err!(400, "{}", &error);
+                                self.bytes = [].iter();
 
-                                    return Some(Err(error));
-                                }
+                                return Some(Err(error));
                             }
                         }
-                    };
-
-                    if chunk.is_empty() {
-                        if opt.is_none() {
-                            return None;
-                        }
-
-                        // Continue...
-                    } else {
-                        return Some(Ok(chunk));
                     }
-                }
+                },
                 Some(&b'%') => {
                     let Some(decoded) = after_percent_sign(&mut self.bytes) else {
-                        return Some(Err(crate::err!(
-                            400,
-                            "encountered invalid percent-encoding in uri query string",
-                        )));
+                        let error = crate::err!(400, "invalid percent-encoding in uri query");
+                        self.bytes = [].iter();
+
+                        return Some(Err(error));
                     };
 
+                    let end = self.index;
+                    self.index += 3;
+
                     match self.state {
-                        MaybeDecoded::Unencoded(start, end) => {
+                        MaybeDecoded::Unencoded(start) => {
                             let mut chunk = vec![decoded];
 
                             if let Some(slice) = self.value.get(start..end) {
@@ -120,14 +113,13 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                         }
                     }
                 }
-                Some(byte) => match &mut self.state {
-                    MaybeDecoded::Unencoded(_, end) => {
-                        *end += 1;
+                Some(byte) => {
+                    self.index += 1;
+
+                    if let MaybeDecoded::Decoded(bytes) = &mut self.state {
+                        bytes.push(*byte);
                     }
-                    MaybeDecoded::Decoded(chunk) => {
-                        chunk.push(*byte);
-                    }
-                },
+                }
             };
         }
     }
@@ -226,7 +218,8 @@ impl<'a> QueryParamsIter<'a> {
         Self {
             iter: SplitDecodeInclusive {
                 value,
-                state: MaybeDecoded::unencoded(0),
+                state: MaybeDecoded::Unencoded(0),
+                index: 0,
                 bytes: value.as_bytes().iter(),
             },
         }

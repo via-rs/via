@@ -99,12 +99,13 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
                     match self.state {
                         MaybeDecoded::Unencoded(start) => {
-                            let mut chunk = vec![decoded];
+                            let mut chunk = Vec::with_capacity(self.value.len());
 
                             if let Some(slice) = self.value.get(start..end) {
                                 chunk.extend_from_slice(slice.as_bytes());
-                                chunk.rotate_left(1);
                             }
+
+                            chunk.push(decoded);
 
                             self.state = MaybeDecoded::Decoded(chunk);
                         }
@@ -231,13 +232,6 @@ impl<'a> Iterator for QueryParamsIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.iter.next()
-    }
-}
-
-impl PartialEq<str> for Qs<'_> {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        PartialEq::eq(self.0, other)
     }
 }
 

@@ -66,9 +66,7 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                         });
                     }
                     MaybeDecoded::Decoded(ref mut bytes) => {
-                        let input = mem::take(bytes);
-
-                        match String::from_utf8(input) {
+                        match String::from_utf8(mem::take(bytes)) {
                             Ok(chunk) => {
                                 self.index += 1;
                                 state = MaybeDecoded::Unencoded(self.index);

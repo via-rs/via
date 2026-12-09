@@ -1,11 +1,166 @@
-use percent_encoding::percent_decode_str;
-use std::borrow::Cow;
+use percent_encoding::{PercentDecode, after_percent_sign, percent_decode_str};
+use std::{
+    borrow::Cow,
+    mem, slice,
+    str::{SplitInclusive, Utf8Error},
+    string::FromUtf8Error,
+};
+
+use crate::{Error, ResultExt, deny, err};
 
 pub type QueryParamRange = [Option<usize>; 2];
+
+#[derive(Clone, Debug, Hash, PartialEq)]
+pub struct Qs<'a>(&'a str);
+
+pub struct QueryEntry<'a> {
+    value: Cow<'a, str>,
+}
 
 pub struct QueryParser<'a> {
     input: &'a str,
     from: usize,
+}
+
+pub struct QueryParamsIter<'a> {
+    iter: SplitDecodeInclusive<'a>,
+}
+
+pub struct QueryEntry<'a> {
+    value: Cow<'a, str>,
+}
+
+enum MaybeDecoded {
+    Unencoded(usize, usize),
+    Decoded(Vec<u8>),
+}
+
+struct SplitDecodeInclusive<'a> {
+    value: &'a str,
+    state: MaybeDecoded,
+    bytes: slice::Iter<'a, u8>,
+}
+
+impl MaybeDecoded {
+    fn unencoded(at: usize) -> Self {
+        Self::Unencoded(at, at)
+    }
+
+    fn push(&mut self, byte: u8) {
+        if let MaybeDecoded::Decoded(chunk) = self {
+            chunk.push(byte);
+        }
+    }
+}
+
+impl<'a> Iterator for SplitDecodeInclusive<'a> {
+    type Item = Result<QueryEntry<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            println!("@ = {}", self.value);
+            match self.bytes.next() {
+                opt @ (Some(&b'&') | None) => {
+                    let chunk = match self.state {
+                        MaybeDecoded::Unencoded(start, end) => {
+                            let value = self.value.get(start..end)?;
+                            self.state = MaybeDecoded::unencoded(end + 1);
+
+                            QueryEntry {
+                                value: Cow::Borrowed(value),
+                            }
+                        }
+                        MaybeDecoded::Decoded(ref mut bytes) => {
+                            match str::from_utf8(bytes.as_slice()) {
+                                Ok(decoded) => {
+                                    let string = decoded.to_owned();
+
+                                    bytes.clear();
+
+                                    QueryEntry {
+                                        value: Cow::Owned(string),
+                                    }
+                                }
+                                Err(error) => {
+                                    let error = crate::err!(400, "{}", &error);
+                                    self.state = MaybeDecoded::Decoded(vec![]);
+
+                                    return Some(Err(error));
+                                }
+                            }
+                        }
+                    };
+
+                    if chunk.is_empty() {
+                        if opt.is_none() {
+                            return None;
+                        }
+
+                        // Continue...
+                    } else {
+                        return Some(Ok(chunk));
+                    }
+                }
+                Some(&b'%') => {
+                    let Some(decoded) = after_percent_sign(&mut self.bytes) else {
+                        return Some(Err(crate::err!(
+                            400,
+                            "encountered invalid percent-encoding in uri query string",
+                        )));
+                    };
+
+                    match self.state {
+                        MaybeDecoded::Unencoded(start, end) => {
+                            let mut chunk = Vec::with_capacity(self.value.len());
+
+                            if let Some(slice) = self.value.get(start..end) {
+                                chunk.extend_from_slice(slice.as_bytes());
+                            }
+
+                            chunk.push(decoded);
+
+                            self.state = MaybeDecoded::Decoded(chunk);
+                        }
+                        MaybeDecoded::Decoded(ref mut chunk) => {
+                            chunk.push(decoded);
+                        }
+                    }
+                }
+                Some(byte) => match &mut self.state {
+                    MaybeDecoded::Unencoded(_, end) => {
+                        *end += 1;
+                    }
+                    MaybeDecoded::Decoded(chunk) => {
+                        chunk.push(*byte);
+                    }
+                },
+            };
+        }
+    }
+}
+
+impl<'a> QueryEntry<'a> {
+    fn split(&self) -> (&str, Option<&str>) {
+        let value = self.value();
+
+        match value.split_once('=') {
+            Some(("", "")) | None => (value, None),
+            Some((k, "")) => (k, None),
+            Some((k, v)) => (k, Some(v)),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.value().is_empty()
+    }
+
+    fn name(&self) -> &str {
+        self.split().0
+    }
+
+    fn value(&self) -> &str {
+        self.value.as_ref()
+    }
 }
 
 fn decode(input: &str) -> Cow<'_, str> {
@@ -47,6 +202,7 @@ fn take_value(input: &str, from: usize) -> (usize, Option<QueryParamRange>) {
 
 fn take_while(input: &str, from: usize, f: impl Fn(u8) -> bool) -> Option<usize> {
     let rest = input.get(from..)?;
+
     rest.bytes()
         .enumerate()
         .find_map(|(to, byte)| if !f(byte) { from.checked_add(to) } else { None })
@@ -71,8 +227,37 @@ impl<'a> Iterator for QueryParser<'a> {
     }
 }
 
+impl<'a> QueryParamsIter<'a> {
+    pub(super) fn new(value: &'a str) -> Self {
+        Self {
+            iter: SplitDecodeInclusive {
+                value,
+                state: MaybeDecoded::unencoded(0),
+                bytes: value.as_bytes().iter(),
+            },
+        }
+    }
+}
+
+impl<'a> Iterator for QueryParamsIter<'a> {
+    type Item = Result<QueryEntry<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.iter.next()
+    }
+}
+
+impl PartialEq<str> for Qs<'_> {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        PartialEq::eq(self.0, other)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::{Error, request::query::QueryParamsIter};
+
     use super::QueryParser;
 
     #[test]
@@ -214,5 +399,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn query_params_iter_test() -> crate::Result<()> {
+        let query_strings = vec![
+            "query=books&category=fiction&sort=asc",
+            "query=hello%20world&category=%E2%9C%93",
+            "category=books&category=electronics&category=clothing",
+            "query=books&category=",
+            "query=100%25%20organic&category=food",
+            "query=books&filter={\"price\":\"low\",\"rating\":5}",
+            "items[]=book&items[]=pen&items[]=notebook",
+            "",
+            "data={\"name\":\"John\",\"age\":30,\"city\":\"New York\"}",
+            "query=books&category=fiction#section2",
+            // Invalid query strings
+            "query=books&&category=fiction", // Double ampersand
+            "query==books&category=fiction", // Double equal sign
+            "query=books&category",          // Key without value
+            "query=books&=fiction",          // Value without key
+            "query=books&category=fiction&", // Trailing ampersand
+            // Percent-encoded keys
+            "qu%65ry=books&ca%74egory=fiction",
+            "%71uery=books&%63ategory=fiction",
+            "query=books&ca%74egory=fic%74ion",
+            // Invalid UTF-8 characters
+            // "query=books&category=%80%80%80",
+            // "query=books&category=%C3%28",
+            // "query%C3%28=books&category=%C3%28",
+        ];
+
+        let expected_results: Vec<Vec<(&str, Option<&str>)>> = vec![
+            vec![
+                ("query", Some("books")),
+                ("category", Some("fiction")),
+                ("sort", Some("asc")),
+            ],
+            vec![("query", Some("hello world")), ("category", Some("✓"))],
+            vec![
+                ("category", Some("books")),
+                ("category", Some("electronics")),
+                ("category", Some("clothing")),
+            ],
+            vec![("query", Some("books")), ("category", None)],
+            vec![("query", Some("100% organic")), ("category", Some("food"))],
+            vec![
+                ("query", Some("books")),
+                ("filter", Some("{\"price\":\"low\",\"rating\":5}")),
+            ],
+            vec![
+                ("items[]", Some("book")),
+                ("items[]", Some("pen")),
+                ("items[]", Some("notebook")),
+            ],
+            vec![],
+            vec![(
+                "data",
+                Some("{\"name\":\"John\",\"age\":30,\"city\":\"New York\"}"),
+            )],
+            vec![
+                ("query", Some("books")),
+                ("category", Some("fiction#section2")),
+            ],
+            vec![("query", Some("books")), ("category", Some("fiction"))],
+            vec![("query", Some("=books")), ("category", Some("fiction"))],
+            vec![("query", Some("books")), ("category", None)],
+            vec![("query", Some("books")), ("", Some("fiction"))],
+            vec![("query", Some("books")), ("category", Some("fiction"))],
+            vec![("query", Some("books")), ("category", Some("fiction"))],
+            vec![("query", Some("books")), ("category", Some("fiction"))],
+            vec![("query", Some("books")), ("category", Some("fiction"))],
+            // vec![("query", Some("books")), ("category", Some("%80%80%80"))],
+            // vec![("query", Some("books")), ("category", Some("%C3%28"))],
+            // vec![("query�(", Some("books")), ("category", Some("✓"))],
+        ];
+
+        for (expected_result_index, input) in query_strings.into_iter().enumerate() {
+            let entries = QueryParamsIter::new(input).collect::<Result<Vec<_>, _>>()?;
+
+            let expected_result = &*expected_results[expected_result_index];
+            let actual_result = entries
+                .iter()
+                .map(|entry| entry.split())
+                .collect::<Vec<_>>();
+
+            assert_eq!(expected_result, actual_result.as_slice(), "{}", input);
+        }
+
+        Ok(())
     }
 }

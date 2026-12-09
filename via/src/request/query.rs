@@ -104,13 +104,12 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 
                     match state {
                         MaybeDecoded::Unencoded(start) => {
-                            let mut chunk = Vec::with_capacity(self.value.len());
+                            let mut chunk = vec![decoded];
 
                             if let Some(slice) = self.value.get(start..end) {
                                 chunk.extend_from_slice(slice.as_bytes());
+                                chunk.rotate_left(1);
                             }
-
-                            chunk.push(decoded);
 
                             state = MaybeDecoded::Decoded(chunk);
                         }

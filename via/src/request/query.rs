@@ -6,7 +6,7 @@ use crate::{Error, err};
 
 const MAX_BYTES: usize = 2048;
 
-pub struct QueryEntry<'a> {
+pub struct QueryParam<'a> {
     value: Cow<'a, str>,
     eq_at: Option<usize>,
 }
@@ -26,7 +26,7 @@ struct DecodeAndSplit<'a> {
     count: usize,
 }
 
-impl<'a> QueryEntry<'a> {
+impl<'a> QueryParam<'a> {
     pub fn get(&self, predicate: &str) -> Option<&str> {
         match self
             .eq_at
@@ -70,7 +70,7 @@ impl<'a> QueryEntry<'a> {
     }
 }
 
-impl<'a> QueryEntry<'a> {
+impl<'a> QueryParam<'a> {
     delegate! {
         to self.param() {
             fn is_empty(&self) -> bool;
@@ -90,7 +90,7 @@ impl<'a> QueryEntry<'a> {
     }
 }
 
-impl QueryEntry<'static> {
+impl QueryParam<'static> {
     #[inline]
     fn owned(value: String, eq_at: Option<usize>) -> Self {
         Self {
@@ -103,13 +103,17 @@ impl QueryEntry<'static> {
 impl<'a> QueryParser<'a> {
     pub(super) fn new(input: &'a str) -> Self {
         Self {
-            decoder: DecodeAndSplit::new(input.as_bytes()),
+            decoder: DecodeAndSplit {
+                index: 0,
+                bytes: input.as_bytes(),
+                count: 0,
+            },
         }
     }
 }
 
 impl<'a> Iterator for QueryParser<'a> {
-    type Item = Result<QueryEntry<'a>, Error>;
+    type Item = Result<QueryParam<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.decoder.next()
@@ -150,19 +154,11 @@ impl MaybeDecoded {
 }
 
 impl<'a> DecodeAndSplit<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            index: 0,
-            count: 0,
-        }
-    }
-
     fn chunk(
         &mut self,
         state: &mut MaybeDecoded,
         eq_at: Option<usize>,
-    ) -> Option<Result<QueryEntry<'a>, Error>> {
+    ) -> Option<Result<QueryParam<'a>, Error>> {
         match state {
             MaybeDecoded::Unencoded(start) => {
                 let bytes = self.bytes.get(*start..self.index)?;
@@ -174,12 +170,12 @@ impl<'a> DecodeAndSplit<'a> {
                 // UTF-8.
                 let value = unsafe { str::from_utf8_unchecked(bytes) };
 
-                Some(Ok(QueryEntry::new(value, eq_at)))
+                Some(Ok(QueryParam::new(value, eq_at)))
             }
             MaybeDecoded::Decoded(bytes) => {
                 // Decoded bytes can contain invalid UTF-8.
                 if let Ok(value) = String::from_utf8(mem::take(bytes)) {
-                    Some(Ok(QueryEntry::owned(value, eq_at)))
+                    Some(Ok(QueryParam::owned(value, eq_at)))
                 } else {
                     Some(Err(err!(400, "invalid utf8 sequence in uri query")))
                 }
@@ -189,7 +185,7 @@ impl<'a> DecodeAndSplit<'a> {
 }
 
 impl<'a> Iterator for DecodeAndSplit<'a> {
-    type Item = Result<QueryEntry<'a>, Error>;
+    type Item = Result<QueryParam<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut bytes = self.bytes.get(self.index..)?.iter();

@@ -1,15 +1,14 @@
 //! Interact with incoming requests to your service.
 
 pub mod params;
+pub mod query;
 
 mod body;
 mod payload;
-mod query;
 
 pub use body::{Aggregate, Coalesce, RequestBody};
 pub use params::{PathParams, QueryParams};
 pub use payload::{Payload, Payloadz};
-pub use query::{QueryEntry, QueryParser};
 
 use cookie::CookieJar;
 use delegate::delegate;
@@ -17,11 +16,12 @@ use http::request::Parts;
 use http::{Extensions, HeaderMap, Method, Uri, Version};
 use std::fmt::{self, Debug, Formatter};
 
+use crate::ResultExt;
 use crate::app::Shared;
 use crate::error::Error;
 use crate::response::{Finalize, Response, ResponseBody, ResponseBuilder};
-use crate::{ResultExt, deny};
 use params::PathParam;
+use query::QueryParser;
 
 /// The component parts of an HTTP request head and their derivatives.
 ///

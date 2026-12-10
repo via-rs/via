@@ -1,7 +1,8 @@
+use delegate::delegate;
 use percent_encoding::{after_percent_sign, percent_decode_str};
 use std::{borrow::Cow, mem, slice};
 
-use crate::Error;
+use crate::{Error, err};
 
 pub type QueryParamRange = [Option<usize>; 2];
 
@@ -25,116 +26,20 @@ enum MaybeDecoded {
 }
 
 struct SplitDecodeInclusive<'a> {
-    value: &'a str,
-    bytes: slice::Iter<'a, u8>,
+    bytes: &'a [u8],
     index: usize,
 }
 
 macro_rules! continue_if_empty {
-    ($item:expr, $chunk:expr, || $ctor:expr) => {
-        if $chunk.is_empty() {
+    ($item:expr, $chunk:expr, || $yield:expr) => {
+        if QueryEntry::is_empty($chunk) {
             if $item.is_none() {
                 return None;
             }
         } else {
-            return Some(Ok($ctor));
+            return Some(Ok($yield));
         }
     };
-}
-
-impl<'a> Iterator for SplitDecodeInclusive<'a> {
-    type Item = Result<QueryEntry<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut separator = None;
-        let mut state = MaybeDecoded::Unencoded(self.index);
-
-        loop {
-            match self.bytes.next() {
-                this @ (Some(&b'&') | None) => match state {
-                    MaybeDecoded::Unencoded(start) => {
-                        let chunk = self.value.get(start..self.index)?;
-
-                        self.index += 1;
-                        state = MaybeDecoded::Unencoded(self.index);
-
-                        continue_if_empty!(this, chunk, || {
-                            QueryEntry {
-                                value: Cow::Borrowed(chunk),
-                                eq_at: separator,
-                            }
-                        });
-                    }
-                    MaybeDecoded::Decoded(ref mut bytes) => {
-                        match String::from_utf8(mem::take(bytes)) {
-                            Ok(chunk) => {
-                                self.index += 1;
-                                state = MaybeDecoded::Unencoded(self.index);
-
-                                continue_if_empty!(this, chunk.as_str(), || {
-                                    QueryEntry {
-                                        value: Cow::Owned(chunk),
-                                        eq_at: separator,
-                                    }
-                                });
-                            }
-                            Err(error) => {
-                                let error = crate::err!(400, "{}", &error);
-                                self.bytes = [].iter();
-
-                                return Some(Err(error));
-                            }
-                        }
-                    }
-                },
-                Some(&b'%') => {
-                    let Some(decoded) = after_percent_sign(&mut self.bytes) else {
-                        let error = crate::err!(400, "invalid percent-encoding in uri query");
-                        self.bytes = [].iter();
-
-                        return Some(Err(error));
-                    };
-
-                    let end = self.index;
-                    self.index += 3;
-
-                    match state {
-                        MaybeDecoded::Unencoded(start) => {
-                            let mut chunk = vec![decoded];
-
-                            if let Some(slice) = self.value.get(start..end) {
-                                chunk.extend_from_slice(slice.as_bytes());
-                                chunk.rotate_left(1);
-                            }
-
-                            state = MaybeDecoded::Decoded(chunk);
-                        }
-                        MaybeDecoded::Decoded(ref mut chunk) => {
-                            chunk.push(decoded);
-                        }
-                    }
-                }
-                Some(&byte) => {
-                    match &mut state {
-                        MaybeDecoded::Unencoded(start) => {
-                            if byte == b'=' && separator.is_none() {
-                                separator = Some(self.index - *start);
-                            }
-                        }
-                        MaybeDecoded::Decoded(bytes) => {
-                            if byte == b'=' && separator.is_none() {
-                                separator = Some(bytes.len());
-                            }
-
-                            bytes.push(byte);
-                        }
-                    }
-
-                    self.index += 1;
-                }
-            };
-        }
-    }
 }
 
 impl<'a> QueryEntry<'a> {
@@ -158,9 +63,35 @@ impl<'a> QueryEntry<'a> {
             None => (self.param(), None),
         }
     }
+}
+
+impl<'a> QueryEntry<'a> {
+    delegate! {
+        to self.param() {
+            fn is_empty(&self) -> bool;
+        }
+    }
+
+    #[inline]
+    fn new(value: &'a str, eq_at: Option<usize>) -> Self {
+        Self {
+            value: Cow::Borrowed(value),
+            eq_at,
+        }
+    }
 
     fn param(&self) -> &str {
         self.value.as_ref()
+    }
+}
+
+impl QueryEntry<'static> {
+    #[inline]
+    fn owned(value: String, eq_at: Option<usize>) -> Self {
+        Self {
+            value: Cow::Owned(value),
+            eq_at,
+        }
     }
 }
 
@@ -231,11 +162,7 @@ impl<'a> Iterator for QueryParser<'a> {
 impl<'a> QueryParamsIter<'a> {
     pub(super) fn new(value: &'a str) -> Self {
         Self {
-            iter: SplitDecodeInclusive {
-                value,
-                bytes: value.as_bytes().iter(),
-                index: 0,
-            },
+            iter: SplitDecodeInclusive::new(value.as_bytes()),
         }
     }
 }
@@ -245,6 +172,127 @@ impl<'a> Iterator for QueryParamsIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.iter.next()
+    }
+}
+
+impl<'a> SplitDecodeInclusive<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, index: 0 }
+    }
+
+    fn chunk(
+        &mut self,
+        state: &mut MaybeDecoded,
+        eq_at: Option<usize>,
+    ) -> Option<Result<QueryEntry<'a>, Error>> {
+        match state {
+            MaybeDecoded::Unencoded(start) => {
+                let bytes = self.bytes.get(*start..self.index)?;
+
+                // Safety:
+                //
+                // SplitDecodeInclusive can only be constructed with a
+                // &str guaranteeing that self.input contains valid
+                // UTF-8.
+                let value = unsafe { str::from_utf8_unchecked(bytes) };
+
+                Some(Ok(QueryEntry::new(value, eq_at)))
+            }
+            MaybeDecoded::Decoded(bytes) => {
+                // Decoded bytes can contain invalid UTF-8.
+                if let Ok(value) = String::from_utf8(mem::take(bytes)) {
+                    Some(Ok(QueryEntry::owned(value, eq_at)))
+                } else {
+                    Some(Err(err!(400, "invalid utf8 sequence in uri query")))
+                }
+            }
+        }
+    }
+}
+
+impl<'a> Iterator for SplitDecodeInclusive<'a> {
+    type Item = Result<QueryEntry<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut bytes = self.bytes.get(self.index..)?.iter();
+        let mut state = MaybeDecoded::Unencoded(self.index);
+        let mut eq_at = None;
+
+        loop {
+            match bytes.next() {
+                this @ (Some(&b'&') | None) => {
+                    match self.chunk(&mut state, eq_at)? {
+                        Ok(next) => {
+                            self.index += 1;
+                            if next.is_empty() {
+                                if this.is_none() {
+                                    return None;
+                                } else {
+                                    state = MaybeDecoded::Unencoded(self.index);
+                                }
+                            } else {
+                                return Some(Ok(next));
+                            }
+                        }
+                        Err(error) => {
+                            self.index = self.bytes.len();
+                            return Some(Err(error));
+                        }
+                    };
+                }
+                Some(&b'%') => {
+                    if let Some(byte) = after_percent_sign(&mut bytes) {
+                        state.decode(self.bytes, self.index, byte);
+                        self.index += 3;
+                    } else {
+                        self.index = self.bytes.len();
+                        return Some(Err(err!(400, "invalid percent-encoding in uri query")));
+                    }
+                }
+                Some(byte) => {
+                    if let Some(ref pos) = state.push(self.index, byte) {
+                        if eq_at.is_none() {
+                            eq_at = Some(*pos);
+                        }
+                    }
+
+                    self.index += 1;
+                }
+            };
+        }
+    }
+}
+
+impl MaybeDecoded {
+    fn decode(&mut self, bytes: &[u8], end: usize, byte: u8) {
+        match self {
+            MaybeDecoded::Unencoded(start) => {
+                let mut buf = vec![byte];
+
+                if let Some(slice) = bytes.get(*start..end) {
+                    buf.extend_from_slice(slice);
+                    buf.rotate_left(1);
+                }
+
+                *self = MaybeDecoded::Decoded(buf);
+            }
+            MaybeDecoded::Decoded(buf) => {
+                buf.push(byte);
+            }
+        }
+    }
+
+    fn push(&mut self, end: usize, byte: &u8) -> Option<usize> {
+        match self {
+            MaybeDecoded::Unencoded(start) => (*byte == b'=').then(|| end - *start),
+            MaybeDecoded::Decoded(bytes) => {
+                let &byte = byte;
+                let ret = (byte == b'=').then(|| bytes.len());
+
+                bytes.push(byte);
+                ret
+            }
+        }
     }
 }
 

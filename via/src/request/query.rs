@@ -138,26 +138,28 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 }
 
 impl<'a> QueryEntry<'a> {
-    fn split(&self) -> (&str, Option<&str>) {
-        match self
-            .eq_at
-            .and_then(|mid| self.value().split_at_checked(mid))
-        {
+    pub fn name(&self) -> &str {
+        self.eq_at
+            .and_then(|mid| self.param().get(..mid))
+            .unwrap_or_else(|| self.param())
+    }
+
+    pub fn value(&self) -> Option<&str> {
+        self.eq_at.and_then(|mid| match self.param().get(mid..) {
+            Some("" | "=") | None => None,
+            Some(value) => Some(&value[1..]),
+        })
+    }
+
+    pub fn split(&self) -> (&str, Option<&str>) {
+        match self.eq_at.map(|mid| self.param().split_at(mid)) {
             Some((name, "" | "=")) => (name, None),
             Some((name, value)) => (name, Some(&value[1..])),
-            None => (self.value(), None),
+            None => (self.param(), None),
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.value().is_empty()
-    }
-
-    fn name(&self) -> &str {
-        self.split().0
-    }
-
-    fn value(&self) -> &str {
+    fn param(&self) -> &str {
         self.value.as_ref()
     }
 }

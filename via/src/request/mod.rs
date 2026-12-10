@@ -9,6 +9,7 @@ mod query;
 pub use body::{Aggregate, Coalesce, RequestBody};
 pub use params::{PathParams, QueryParams};
 pub use payload::{Payload, Payloadz};
+pub use query::{QueryEntry, QueryParser};
 
 use cookie::CookieJar;
 use delegate::delegate;
@@ -16,10 +17,10 @@ use http::request::Parts;
 use http::{Extensions, HeaderMap, Method, Uri, Version};
 use std::fmt::{self, Debug, Formatter};
 
-use crate::ResultExt;
 use crate::app::Shared;
 use crate::error::Error;
 use crate::response::{Finalize, Response, ResponseBody, ResponseBuilder};
+use crate::{ResultExt, deny};
 use params::PathParam;
 
 /// The component parts of an HTTP request head and their derivatives.
@@ -258,9 +259,13 @@ impl Envelope {
     /// the [`QueryParams`] into type `T`.
     pub fn query<'a, T>(&'a self) -> crate::Result<T>
     where
-        T: TryFrom<QueryParams<'a>, Error = Error>,
+        T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        T::try_from(QueryParams::new(self.uri().query()))
+        todo!()
+        // match self.uri().query() {
+        //     Some("") | None => deny!(400, "uri query string is missing or empty"),
+        //     Some(query) => T::try_from(QueryParser::new(query)),
+        // }
     }
 
     /// Attempt to convert references to the path params in the request [`Uri`]
@@ -369,7 +374,7 @@ impl<App> Request<App> {
             /// the [`QueryParams`] into type `T`.
             pub fn query<'a, T>(&'a self) -> crate::Result<T>
             where
-                T: TryFrom<QueryParams<'a>, Error = Error>;
+                T: TryFrom<QueryParser<'a>, Error = Error>;
 
             /// Attempt to convert references to the path params in the request
             /// [`Uri`] into type `T`.

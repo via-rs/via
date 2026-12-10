@@ -4,6 +4,8 @@ use std::{borrow::Cow, mem};
 
 use crate::{Error, err};
 
+const MAX_BYTES: usize = 2048;
+
 pub struct QueryEntry<'a> {
     value: Cow<'a, str>,
     eq_at: Option<usize>,
@@ -16,6 +18,7 @@ pub struct QueryParser<'a> {
 pub(super) struct SplitDecodeInclusive<'a> {
     bytes: &'a [u8],
     index: usize,
+    count: usize,
 }
 
 enum MaybeDecoded {
@@ -148,7 +151,11 @@ impl MaybeDecoded {
 
 impl<'a> SplitDecodeInclusive<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, index: 0 }
+        Self {
+            bytes,
+            index: 0,
+            count: 0,
+        }
     }
 
     fn chunk(
@@ -230,6 +237,13 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
                     self.index += 1;
                 }
             };
+
+            self.count += 1;
+
+            if self.count > MAX_BYTES {
+                self.index = self.bytes.len();
+                return Some(Err(err!(400, "invalid percent-encoding in uri query")));
+            }
         }
     }
 }
@@ -237,7 +251,7 @@ impl<'a> Iterator for SplitDecodeInclusive<'a> {
 #[cfg(test)]
 mod tests {
     use super::QueryParser;
-    use crate::Error;
+    use crate::{Error, request::query::MAX_BYTES};
 
     #[test]
     fn query_parser_test() -> crate::Result<()> {
@@ -333,6 +347,11 @@ mod tests {
             let result: Result<Vec<_>, Error> = QueryParser::new(input).collect();
             assert!(result.is_err(), "parser emitted invalid UTF-8");
         }
+
+        let overflow = "a".repeat(MAX_BYTES) + "=1";
+        let result: Result<Vec<_>, Error> = QueryParser::new(&overflow).collect();
+
+        assert!(result.is_err(), "parser exceed MAX_BYTES");
 
         Ok(())
     }

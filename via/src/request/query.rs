@@ -15,7 +15,7 @@ pub struct QueryParser<'a> {
     decoder: SplitDecodeInclusive<'a>,
 }
 
-pub(super) struct SplitDecodeInclusive<'a> {
+struct SplitDecodeInclusive<'a> {
     bytes: &'a [u8],
     index: usize,
     count: usize,

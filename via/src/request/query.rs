@@ -12,7 +12,7 @@ pub struct QueryEntry<'a> {
 }
 
 pub struct QueryParser<'a> {
-    decoder: SplitDecodeInclusive<'a>,
+    decoder: DecodeAndSplit<'a>,
 }
 
 enum MaybeDecoded {
@@ -20,7 +20,7 @@ enum MaybeDecoded {
     Decoded(Vec<u8>),
 }
 
-struct SplitDecodeInclusive<'a> {
+struct DecodeAndSplit<'a> {
     bytes: &'a [u8],
     index: usize,
     count: usize,
@@ -103,7 +103,7 @@ impl QueryEntry<'static> {
 impl<'a> QueryParser<'a> {
     pub(super) fn new(input: &'a str) -> Self {
         Self {
-            decoder: SplitDecodeInclusive::new(input.as_bytes()),
+            decoder: DecodeAndSplit::new(input.as_bytes()),
         }
     }
 }
@@ -149,7 +149,7 @@ impl MaybeDecoded {
     }
 }
 
-impl<'a> SplitDecodeInclusive<'a> {
+impl<'a> DecodeAndSplit<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -188,7 +188,7 @@ impl<'a> SplitDecodeInclusive<'a> {
     }
 }
 
-impl<'a> Iterator for SplitDecodeInclusive<'a> {
+impl<'a> Iterator for DecodeAndSplit<'a> {
     type Item = Result<QueryEntry<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {

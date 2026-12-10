@@ -15,15 +15,15 @@ pub struct QueryParser<'a> {
     decoder: SplitDecodeInclusive<'a>,
 }
 
+enum MaybeDecoded {
+    Unencoded(usize),
+    Decoded(Vec<u8>),
+}
+
 struct SplitDecodeInclusive<'a> {
     bytes: &'a [u8],
     index: usize,
     count: usize,
-}
-
-enum MaybeDecoded {
-    Unencoded(usize),
-    Decoded(Vec<u8>),
 }
 
 impl<'a> QueryEntry<'a> {

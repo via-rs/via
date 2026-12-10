@@ -140,7 +140,7 @@ impl MaybeDecoded {
             MaybeDecoded::Unencoded(start) => (*byte == b'=').then(|| end - *start),
             MaybeDecoded::Decoded(bytes) => {
                 let &byte = byte;
-                let ret = (byte == b'=').then(|| bytes.len());
+                let ret = (byte == b'=').then_some(bytes.len());
 
                 bytes.push(byte);
                 ret

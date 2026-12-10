@@ -44,23 +44,27 @@ macro_rules! continue_if_empty {
 
 impl<'a> QueryEntry<'a> {
     pub fn name(&self) -> &str {
+        let param = self.param();
+
         self.eq_at
-            .and_then(|mid| self.param().get(..mid))
-            .unwrap_or_else(|| self.param())
+            .and_then(|eq_at| param.get(..eq_at))
+            .unwrap_or(param)
     }
 
     pub fn value(&self) -> Option<&str> {
-        self.eq_at.and_then(|mid| match self.param().get(mid..) {
+        match self.eq_at.and_then(|eq_at| self.param().get(eq_at..)) {
             Some("" | "=") | None => None,
             Some(value) => Some(&value[1..]),
-        })
+        }
     }
 
     pub fn split(&self) -> (&str, Option<&str>) {
-        match self.eq_at.map(|mid| self.param().split_at(mid)) {
+        let param = self.param();
+
+        match self.eq_at.map(|eq_at| param.split_at(eq_at)) {
             Some((name, "" | "=")) => (name, None),
             Some((name, value)) => (name, Some(&value[1..])),
-            None => (self.param(), None),
+            None => (param, None),
         }
     }
 }

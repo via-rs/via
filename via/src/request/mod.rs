@@ -261,11 +261,10 @@ impl Envelope {
     where
         T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        todo!()
-        // match self.uri().query() {
-        //     Some("") | None => deny!(400, "uri query string is missing or empty"),
-        //     Some(query) => T::try_from(QueryParser::new(query)),
-        // }
+        match self.uri().query() {
+            Some("") | None => Err(crate::err!(400, "uri query string is missing or empty")),
+            Some(query) => T::try_from(QueryParser::new(query)),
+        }
     }
 
     /// Attempt to convert references to the path params in the request [`Uri`]

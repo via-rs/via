@@ -21,6 +21,7 @@ struct DecodeAndSplit<'a> {
 }
 
 impl<'a> QueryParser<'a> {
+    #[inline]
     pub fn new(input: &'a str) -> Self {
         Self {
             decoder: DecodeAndSplit {
@@ -35,6 +36,7 @@ impl<'a> QueryParser<'a> {
 impl<'a> Iterator for QueryParser<'a> {
     type Item = Result<QueryParam<'a>, Error>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.decoder.next()
     }

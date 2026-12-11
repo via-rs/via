@@ -5,7 +5,7 @@ pub use keyset::*;
 
 use diesel::helper_types::Offset;
 use diesel::query_dsl::methods::{LimitDsl, OffsetDsl};
-use via::{deny, request::QueryParams};
+use via::request::{QueryParams, QueryParser};
 
 use limit::{DEFAULT_MAX_LIMIT, Limit};
 
@@ -56,32 +56,52 @@ where
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParams<'_>> for LimitAndOffset<MAX> {
+impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndOffset<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParams<'_>) -> via::Result<Self> {
+    fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
+        let query = parser.collect::<via::Result<QueryParams>>()?;
+
         Ok(Self {
-            limit: query.first("limit").try_into()?,
+            limit: query
+                .first("limit")
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or_default(),
+
             offset: query
                 .first("offset")
-                .ok_and_then::<_, i64, _>(str::parse)?
+                .map(str::parse::<i64>)
+                .transpose()?
                 .unwrap_or_default()
                 .max(0),
         })
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParams<'_>> for LimitAndPage<MAX> {
+impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndPage<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParams<'_>) -> via::Result<Self> {
-        let limit = Limit::try_from(query.first("limit"))?;
-        let page = query.first("page").ok_and_then(str::parse)?.unwrap_or(1i64);
+    fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
+        let query = parser.collect::<via::Result<QueryParams>>()?;
+        let this = Self {
+            limit: query
+                .first("limit")
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or_default(),
 
-        if page < 1 {
-            deny!(400, "page must be a positive integer");
+            page: query
+                .first("page")
+                .map(str::parse::<i64>)
+                .transpose()?
+                .unwrap_or(1),
+        };
+
+        if this.page < 1 {
+            via::deny!(400, "page must be a positive integer");
+        } else {
+            Ok(this)
         }
-
-        Ok(Self { limit, page })
     }
 }

@@ -1,6 +1,8 @@
+use std::str::FromStr;
+
 use diesel::expression::AsExpression;
 use diesel::sql_types;
-use via::{deny, request::params::QueryParam};
+use via::deny;
 
 use super::PER_PAGE;
 
@@ -29,15 +31,14 @@ impl<const MAX: i64> Default for Limit<MAX> {
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParam<'_, '_>> for Limit<MAX> {
-    type Error = via::Error;
+impl<const MAX: i64> FromStr for Limit<MAX> {
+    type Err = via::Error;
 
-    fn try_from(param: QueryParam<'_, '_>) -> Result<Self, Self::Error> {
-        match param.ok_and_then(str::parse)? {
-            Some(value) if value > MAX => deny!(400, "limit exceeds maximum value of {}", MAX),
-            Some(value) if value < MIN => deny!(400, "limit must be >= {}", MIN),
-            Some(value) => Ok(Self { value }),
-            None => Ok(Self::default()),
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        match input.parse()? {
+            value if value > MAX => deny!(400, "limit exceeds maximum value of {}", MAX),
+            value if value < MIN => deny!(400, "limit must be >= {}", MIN),
+            value => Ok(Self { value }),
         }
     }
 }

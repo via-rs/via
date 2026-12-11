@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 use std::str::FromStr;
 
-use super::query::{QueryParamRange, QueryParser};
 use crate::error::{Error, ResultExt};
 use crate::util::UriEncoding;
+
+pub type QueryParamRange = [Option<usize>; 2];
 
 pub struct PathParam<'a, 'b> {
     encoding: UriEncoding,
@@ -61,9 +62,7 @@ impl<'a> PathParams<'a> {
 
 impl<'a> QueryParams<'a> {
     pub(crate) fn new(query: Option<&'a str>) -> Self {
-        let spans = query
-            .map(|input| QueryParser::new(input).collect())
-            .unwrap_or_default();
+        let spans = query.map(|_| todo!()).unwrap_or_default();
 
         Self { query, spans }
     }

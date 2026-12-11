@@ -1,14 +1,15 @@
 //! Interact with incoming requests to your service.
 
 pub mod params;
+pub mod query;
 
 mod body;
 mod payload;
-mod query;
 
 pub use body::{Aggregate, Coalesce, RequestBody};
-pub use params::{PathParams, QueryParams};
+pub use params::PathParams;
 pub use payload::{Payload, Payloadz};
+pub use query::{QueryParams, QueryParser};
 
 use cookie::CookieJar;
 use delegate::delegate;
@@ -258,9 +259,9 @@ impl Envelope {
     /// the [`QueryParams`] into type `T`.
     pub fn query<'a, T>(&'a self) -> crate::Result<T>
     where
-        T: TryFrom<QueryParams<'a>, Error = Error>,
+        T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        T::try_from(QueryParams::new(self.uri().query()))
+        T::try_from(QueryParser::new(self.uri().query().unwrap_or("")))
     }
 
     /// Attempt to convert references to the path params in the request [`Uri`]
@@ -369,7 +370,7 @@ impl<App> Request<App> {
             /// the [`QueryParams`] into type `T`.
             pub fn query<'a, T>(&'a self) -> crate::Result<T>
             where
-                T: TryFrom<QueryParams<'a>, Error = Error>;
+                T: TryFrom<QueryParser<'a>, Error = Error>;
 
             /// Attempt to convert references to the path params in the request
             /// [`Uri`] into type `T`.

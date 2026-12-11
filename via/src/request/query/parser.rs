@@ -1,15 +1,9 @@
-use delegate::delegate;
 use percent_encoding::after_percent_sign;
-use std::{borrow::Cow, mem};
 
+use super::param::QueryParam;
 use crate::{Error, err};
 
 const MAX_BYTES: usize = 2048;
-
-pub struct QueryParam<'a> {
-    value: Cow<'a, str>,
-    eq_at: Option<usize>,
-}
 
 pub struct QueryParser<'a> {
     decoder: DecodeAndSplit<'a>,
@@ -23,90 +17,16 @@ enum MaybeDecoded {
 struct DecodeAndSplit<'a> {
     bytes: &'a [u8],
     index: usize,
-    count: usize,
-}
-
-impl<'a> QueryParam<'a> {
-    pub fn get(&self, predicate: &str) -> Option<&str> {
-        match self
-            .eq_at
-            .and_then(|eq_at| self.param().split_at_checked(eq_at))
-        {
-            Some((_, "" | "=")) | None => None,
-            Some((name, value)) => {
-                if name == predicate {
-                    value.get(1..)
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        let param = self.param();
-
-        self.eq_at
-            .and_then(|eq_at| param.get(..eq_at))
-            .unwrap_or(param)
-    }
-
-    pub fn split(&self) -> Option<(&str, Option<&str>)> {
-        let param = self.param();
-
-        match self.eq_at.and_then(|eq_at| param.split_at_checked(eq_at)) {
-            Some((name, "" | "=")) => Some((name, None)),
-            Some((name, value)) => Some((name, value.get(1..))),
-            None => Some((param, None)),
-        }
-    }
-
-    pub fn value(&self) -> Option<&str> {
-        self.eq_at
-            .and_then(|eq_at| match self.param().get(eq_at..) {
-                Some("" | "=") | None => None,
-                Some(value) => value.get(1..),
-            })
-    }
-}
-
-impl<'a> QueryParam<'a> {
-    delegate! {
-        to self.param() {
-            fn is_empty(&self) -> bool;
-        }
-    }
-
-    #[inline]
-    fn new(value: &'a str, eq_at: Option<usize>) -> Self {
-        Self {
-            value: Cow::Borrowed(value),
-            eq_at,
-        }
-    }
-
-    fn param(&self) -> &str {
-        self.value.as_ref()
-    }
-}
-
-impl QueryParam<'static> {
-    #[inline]
-    fn owned(value: String, eq_at: Option<usize>) -> Self {
-        Self {
-            value: Cow::Owned(value),
-            eq_at,
-        }
-    }
+    total: usize,
 }
 
 impl<'a> QueryParser<'a> {
-    pub(super) fn new(input: &'a str) -> Self {
+    pub fn new(input: &'a str) -> Self {
         Self {
             decoder: DecodeAndSplit {
                 index: 0,
                 bytes: input.as_bytes(),
-                count: 0,
+                total: 0,
             },
         }
     }
@@ -174,7 +94,7 @@ impl<'a> DecodeAndSplit<'a> {
             }
             MaybeDecoded::Decoded(bytes) => {
                 // Decoded bytes can contain invalid UTF-8.
-                if let Ok(value) = String::from_utf8(mem::take(bytes)) {
+                if let Ok(value) = String::from_utf8(std::mem::take(bytes)) {
                     Some(Ok(QueryParam::owned(value, eq_at)))
                 } else {
                     Some(Err(err!(400, "invalid utf8 sequence in uri query")))
@@ -234,9 +154,9 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                 }
             };
 
-            self.count += 1;
+            self.total += 1;
 
-            if self.count > MAX_BYTES {
+            if self.total > MAX_BYTES {
                 self.index = self.bytes.len();
                 return Some(Err(err!(400, "invalid percent-encoding in uri query")));
             }
@@ -246,11 +166,11 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::QueryParser;
-    use crate::{Error, request::query::MAX_BYTES};
+    use super::{MAX_BYTES, QueryParser};
+    use crate::Error;
 
     #[test]
-    fn query_parser_test() -> crate::Result<()> {
+    fn query_parser_test() -> Result<(), Error> {
         let invalid_query_strings = vec![
             // Invalid UTF-8 characters
             "query=books&category=%80%80%80",
@@ -325,13 +245,9 @@ mod tests {
 
         let mut remaining = expected_results.len();
 
-        'inputs: for (i, &input) in valid_query_strings.iter().enumerate() {
+        for (i, &input) in valid_query_strings.iter().enumerate() {
             for (j, result) in QueryParser::new(input).enumerate() {
-                if let Some(param) = result?.split() {
-                    assert_eq!(expected_results[i][j], param, "{}", input);
-                } else {
-                    continue 'inputs;
-                }
+                assert_eq!(expected_results[i][j], result?.split(), "{}", input);
             }
 
             remaining -= 1;

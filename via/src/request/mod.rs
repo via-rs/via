@@ -7,8 +7,9 @@ mod body;
 mod payload;
 
 pub use body::{Aggregate, Coalesce, RequestBody};
-pub use params::{PathParams, QueryParams};
+pub use params::PathParams;
 pub use payload::{Payload, Payloadz};
+pub use query::{QueryParams, QueryParser};
 
 use cookie::CookieJar;
 use delegate::delegate;
@@ -21,7 +22,6 @@ use crate::app::Shared;
 use crate::error::Error;
 use crate::response::{Finalize, Response, ResponseBody, ResponseBuilder};
 use params::PathParam;
-use query::QueryParser;
 
 /// The component parts of an HTTP request head and their derivatives.
 ///

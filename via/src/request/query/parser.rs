@@ -160,7 +160,11 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
 
             if self.total > MAX_BYTES {
                 self.index = self.bytes.len();
-                return Some(Err(err!(400, "invalid percent-encoding in uri query")));
+                return Some(Err(err!(
+                    400,
+                    "query string exceeded {} byte limit",
+                    MAX_BYTES,
+                )));
             }
         }
     }

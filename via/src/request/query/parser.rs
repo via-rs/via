@@ -5,6 +5,22 @@ use crate::{Error, err};
 
 const MAX_BYTES: usize = 2048;
 
+/// An iterator that parses and percent-decodes a URI query string.
+///
+/// Parameters are separated by literal `&` characters. The first literal
+/// `=` character in each parameter separates its name from its value.
+///
+/// Percent-encoded bytes are decoded as parameter content and are never
+/// interpreted as structural delimiters. Decoded parameter contents must
+/// form valid UTF-8.
+///
+/// Empty parameters are ignored. Repeated parameter names are preserved
+/// in their original order.
+///
+/// The parser rejects malformed percent-encoding, invalid UTF-8 sequences,
+/// and query strings exceeding `2048` bytes.
+///
+/// Parsing errors are returned as HTTP 400 Bad Request errors.
 pub struct QueryParser<'a> {
     decoder: DecodeAndSplit<'a>,
 }
@@ -21,6 +37,12 @@ struct DecodeAndSplit<'a> {
 }
 
 impl<'a> QueryParser<'a> {
+    /// Creates a parser for the given query string.
+    ///
+    /// The input is borrowed and is not modified. Percent-decoding and
+    /// parameter splitting are performed lazily as the iterator advances.
+    ///
+    /// The parser accepts at most 2048 bytes of query-string input.
     #[inline]
     pub fn new(input: &'a str) -> Self {
         Self {
@@ -65,7 +87,7 @@ impl MaybeDecoded {
         match self {
             MaybeDecoded::Unencoded(start) => (*byte == b'=').then(|| end - *start),
             MaybeDecoded::Decoded(bytes) => {
-                let &byte = byte;
+                let byte = *byte;
                 let ret = (byte == b'=').then_some(bytes.len());
 
                 bytes.push(byte);

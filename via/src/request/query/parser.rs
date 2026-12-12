@@ -159,7 +159,10 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     let seen = &self.bytes[..self.index];
 
                     self.index += 1;
-                    self.total += 1;
+
+                    if this.is_some() {
+                        self.total += 1;
+                    }
 
                     match if self.total > MAX_BYTES {
                         Err(byte_limit_exceeded())

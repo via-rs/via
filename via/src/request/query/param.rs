@@ -112,7 +112,7 @@ impl<'a> QueryParam<'a> {
         }
     }
 
-    fn param(&'a self) -> &'a str {
+    fn param(&self) -> &str {
         self.value.as_ref()
     }
 }

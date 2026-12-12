@@ -25,6 +25,7 @@ pub struct QueryParser<'a> {
     decoder: DecodeAndSplit<'a>,
 }
 
+#[derive(Debug)]
 enum MaybeDecoded {
     Unencoded(usize),
     Decoded(Vec<u8>),
@@ -158,9 +159,8 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                 this @ (Some(&b'&') | None) => {
                     let seen = &self.bytes[..self.index];
 
-                    self.index += 1;
-
                     if this.is_some() {
+                        self.index += 1;
                         self.total += 1;
                     }
 
@@ -176,11 +176,14 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                             if this.is_some() {
                                 state = MaybeDecoded::Unencoded(self.index);
                             } else {
+                                self.index = self.bytes.len();
                                 return None;
                             }
                         }
                         Err(error) => {
                             self.index = self.bytes.len();
+                            self.total = MAX_BYTES;
+
                             return Some(Err(error));
                         }
                     };
@@ -189,14 +192,15 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     if let Err(error) = after_percent_sign(&mut bytes)
                         .ok_or_else(|| err!(400, "invalid percent-encoding in uri query"))
                         .and_then(|byte| {
-                            let seen = &self.bytes[..self.index];
-
                             // percent-encoded chars are 3 bytes
-                            self.index += 3;
-                            self.total += 3;
+                            if self.total + 3 < MAX_BYTES {
+                                let seen = &self.bytes[..self.index];
 
-                            if self.total <= MAX_BYTES {
+                                self.index += 3;
+                                self.total += 3;
+
                                 state.decode(seen, byte);
+
                                 Ok(())
                             } else {
                                 Err(byte_limit_exceeded())
@@ -204,21 +208,25 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                         })
                     {
                         self.index = self.bytes.len();
+                        self.total = MAX_BYTES;
+
                         return Some(Err(error));
                     }
                 }
                 Some(byte) => {
-                    if let Some(pos) = state.push(self.index, byte)
-                        && eq_at.is_none()
-                    {
-                        eq_at = Some(pos);
-                    }
+                    if self.total < MAX_BYTES {
+                        if let Some(pos) = state.push(self.index, byte)
+                            && eq_at.is_none()
+                        {
+                            eq_at = Some(pos);
+                        }
 
-                    self.index += 1;
-                    self.total += 1;
-
-                    if self.total > MAX_BYTES {
+                        self.index += 1;
+                        self.total += 1;
+                    } else {
                         self.index = self.bytes.len();
+                        self.total = MAX_BYTES;
+
                         return Some(Err(byte_limit_exceeded()));
                     }
                 }
@@ -329,5 +337,70 @@ mod tests {
         assert!(result.is_err(), "parser exceed MAX_BYTES");
 
         Ok(())
+    }
+
+    #[test]
+    fn query_parser_index_never_exceeds_input_length() {
+        let sources = vec![
+            "",
+            "&",
+            "&&",
+            "a",
+            "a&",
+            "a&&",
+            "a&&b",
+            "a=b",
+            "a=b&c=d",
+            "%",
+            "%0",
+            "%GG",
+            "%00",
+            "%FF",
+            "a=%",
+            "a=%0",
+            "a=%GG",
+            "a=%00",
+            "a=%FF",
+            "a=%20&",
+            "a=%20&&b=%30",
+        ];
+
+        let mut inputs = vec![
+            "a".repeat(MAX_BYTES),
+            "a".repeat(MAX_BYTES + 1),
+            format!("{}=", "a".repeat(MAX_BYTES)),
+            format!("{}%20", "a".repeat(MAX_BYTES - 3)),
+            format!("{}%20", "a".repeat(MAX_BYTES - 2)),
+            format!("{}&b=c", "a".repeat(MAX_BYTES)),
+        ];
+
+        inputs.extend(sources.iter().map(|&input| input.to_owned()));
+
+        for (i, input) in inputs.iter().map(String::as_str).enumerate() {
+            let mut parser = QueryParser::new(input);
+            let len = input.len();
+
+            loop {
+                assert!(
+                    parser.decoder.index <= len,
+                    "self.index {} exceeds input len {} at inputs[{}]",
+                    parser.decoder.index,
+                    len,
+                    i,
+                );
+
+                if parser.next().is_none() {
+                    break;
+                }
+
+                assert!(
+                    parser.decoder.index <= len,
+                    "self.index {} exceeds input len {} at inputs[{}] after calling next()",
+                    parser.decoder.index,
+                    len,
+                    i,
+                );
+            }
+        }
     }
 }

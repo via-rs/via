@@ -78,7 +78,7 @@ pub struct QueryParamValues<'a, 'b> {
 
 impl<'a> QueryParam<'a> {
     /// Returns the parameter name.
-    pub fn name(&'a self) -> &'a str {
+    pub fn name(&self) -> &str {
         let param = self.param();
         param.get(..self.eq_at).unwrap_or(param)
     }

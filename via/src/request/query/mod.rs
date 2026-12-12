@@ -16,12 +16,12 @@
 //!
 //! # Parameter collections
 //!
-//! Parsed parameters can be collected into either [`QueryParams`] or
+//! Parsed parameters can be collected into either [`QueryParamVec`] or
 //! [`QueryParamMap`], depending on the desired access pattern.
 //!
-//! - [`QueryParams`] retains parameters in their original order and
-//!   provides sequential lookup through [`first`](QueryParams::first)
-//!   and [`last`](QueryParams::last).
+//! - [`QueryParamVec`] retains parameters in their original order and
+//!   provides sequential lookup through [`first`](QueryParamVec::first)
+//!   and [`last`](QueryParamVec::last).
 //! - [`QueryParamMap`] indexes parameters by name, providing efficient
 //!   lookup while retaining duplicate values and their original order.
 //!
@@ -35,7 +35,7 @@
 //! value.
 //!
 //! [`QueryParam`] exposes the parameter name and optional value separately.
-//! [`QueryParams`] and [`QueryParamMap`] provide lookup methods that return
+//! [`QueryParamVec`] and [`QueryParamMap`] provide lookup methods that return
 //! [`QueryParamValue`], allowing optional values to be accessed, parsed, or
 //! converted through fallible operations.
 //!
@@ -46,10 +46,10 @@
 //! # Example
 //!
 //! ```
-//! use via::request::query::{QueryParams, QueryParser};
+//! use via::request::query::{QueryParamVec, QueryParser};
 //!
 //! let input = "category=books&category=electronics&sort=asc";
-//! let params = QueryParser::new(input).collect::<via::Result<QueryParams>>()?;
+//! let params = QueryParser::new(input).collect::<via::Result<QueryParamVec>>()?;
 //!
 //! assert_eq!(params.first("category").ok(), Some("books"));
 //! assert_eq!(params.last("category").ok(), Some("electronics"));
@@ -59,5 +59,5 @@
 mod param;
 mod parser;
 
-pub use param::{QueryParam, QueryParamMap, QueryParamValue, QueryParamValues, QueryParams};
+pub use param::{QueryParam, QueryParamMap, QueryParamValue, QueryParamValues, QueryParamVec};
 pub use parser::QueryParser;

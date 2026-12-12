@@ -6,7 +6,7 @@ use diesel::{QueryDsl, sql_types};
 use std::fmt::Display;
 use std::str::FromStr;
 use via::ResultExt;
-use via::request::{QueryParams, QueryParser};
+use via::request::{QueryParamVec, QueryParser};
 
 use super::Paginate;
 use super::limit::{DEFAULT_MAX_LIMIT, Limit};
@@ -96,12 +96,12 @@ where
 
     fn try_from(parser: QueryParser<'_>) -> Result<Self, Self::Error> {
         parser
-            .collect::<via::Result<QueryParams>>()
+            .collect::<via::Result<QueryParamVec>>()
             .and_then(Self::try_from)
     }
 }
 
-impl<Pv, Tv, const MAX: i64> TryFrom<QueryParams<'_>> for Keyset<Pv, Tv, MAX>
+impl<Pv, Tv, const MAX: i64> TryFrom<QueryParamVec<'_>> for Keyset<Pv, Tv, MAX>
 where
     Pv: FromStr,
     Tv: FromStr,
@@ -110,7 +110,7 @@ where
 {
     type Error = via::Error;
 
-    fn try_from(query: QueryParams<'_>) -> Result<Self, Self::Error> {
+    fn try_from(query: QueryParamVec<'_>) -> Result<Self, Self::Error> {
         let limit = query
             .first("limit")
             .ok_and_then(str::parse)?

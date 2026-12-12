@@ -9,7 +9,7 @@ mod payload;
 pub use body::{Aggregate, Coalesce, RequestBody};
 pub use params::PathParams;
 pub use payload::{Payload, Payloadz};
-pub use query::{QueryParams, QueryParser};
+pub use query::{QueryParamVec, QueryParser};
 
 use cookie::CookieJar;
 use delegate::delegate;
@@ -254,15 +254,15 @@ impl Envelope {
         PathParam::new(self.uri().path(), param, name)
     }
 
-    /// Parse the query string in the request [`Uri`] into key-value pairs
-    /// where values are spans of the query string. Then, attempt to convert
-    /// the [`QueryParams`] into type `T`.
+    /// Parses the request URI's query string into the requested type.
+    ///
+    /// The query string is parsed lazily by [`QueryParser`] and converted into
+    /// `T` through [`TryFrom`].
     pub fn query<'a, T>(&'a self) -> crate::Result<T>
     where
         T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        let query = self.uri().query().unwrap_or("");
-        T::try_from(QueryParser::new(query))
+        T::try_from(QueryParser::new(self.uri().query().unwrap_or("")))
     }
 
     /// Attempt to convert references to the path params in the request [`Uri`]
@@ -366,9 +366,10 @@ impl<App> Request<App> {
             /// Returns reference to the cookies associated with the request.
             pub fn param<'b>(&self, name: &'b str) -> PathParam<'_, 'b>;
 
-            /// Parse the query string in the request [`Uri`] into key-value pairs
-            /// where values are spans of the query string. Then, attempt to convert
-            /// the [`QueryParams`] into type `T`.
+            /// Parses the request URI's query string into the requested type.
+            ///
+            /// The query string is parsed lazily by [`QueryParser`] and converted into
+            /// `T` through [`TryFrom`].
             pub fn query<'a, T>(&'a self) -> crate::Result<T>
             where
                 T: TryFrom<QueryParser<'a>, Error = Error>;

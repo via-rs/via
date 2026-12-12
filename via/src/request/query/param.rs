@@ -29,29 +29,29 @@ pub struct QueryParam<'a> {
     eq_at: usize,
 }
 
+/// A query parameter collection keyed by parameter name.
+///
+/// Unlike [`QueryParamVec`], this collection provides efficient lookup by
+/// name. Duplicate parameters are retained and their original ordering is
+/// preserved within each name.
+///
+/// [`QueryParamMap`] is preferred when a request is expected to have many
+/// query params and the cost of allocating and hashing parameter names
+/// outperforms the `O(n)` lookup cost associated with [`QueryParamVec`].
+#[derive(Clone, Debug)]
+pub struct QueryParamMap<'a> {
+    source: QueryParamVec<'a>,
+    values: HashMap<String, SmallVec<[usize; 1]>>,
+}
+
 /// An ordered collection of query parameters.
 ///
 /// Parameters retain their original order, including duplicate names.
 /// This allows callers to retrieve the first or last occurrence of a
 /// parameter without discarding information about the original query.
 #[derive(Clone, Debug)]
-pub struct QueryParams<'a> {
+pub struct QueryParamVec<'a> {
     params: Vec<QueryParam<'a>>,
-}
-
-/// A query parameter collection keyed by parameter name.
-///
-/// Unlike [`QueryParams`], this collection provides efficient lookup by
-/// name. Duplicate parameters are retained and their original ordering is
-/// preserved within each name.
-///
-/// [`QueryParamMap`] is preferred when a request is expected to have many
-/// query params and the cost of allocating and hashing parameter names
-/// outperforms the `O(n)` lookup cost associated with [`QueryParams`].
-#[derive(Clone, Debug)]
-pub struct QueryParamMap<'a> {
-    source: QueryParams<'a>,
-    values: HashMap<String, SmallVec<[usize; 1]>>,
 }
 
 /// The optional value associated with a query parameter name.
@@ -129,7 +129,51 @@ impl QueryParam<'static> {
     }
 }
 
-impl<'a> QueryParams<'a> {
+impl<'a> QueryParamMap<'a> {
+    /// Returns `true` if a param with the provided name exists.
+    pub fn contains(&self, predicate: &str) -> bool {
+        self.values.contains_key(predicate)
+    }
+
+    /// Returns the values associated with the given parameter name.
+    ///
+    /// If the name occurs multiple times, all occurrences are retained
+    /// in their original order.
+    ///
+    /// Returns an empty collection when no parameter with the given name
+    /// exists.
+    pub fn get(&self, name: &'static str) -> QueryParamValues<'a, '_> {
+        QueryParamValues {
+            name,
+            source: self.source.as_slice(),
+            indices: self.values.get(name).map_or(&[], AsRef::as_ref),
+        }
+    }
+}
+
+impl<'a> FromIterator<QueryParam<'a>> for QueryParamMap<'a> {
+    fn from_iter<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = QueryParam<'a>>,
+    {
+        let mut values = HashMap::<_, SmallVec<[usize; 1]>>::new();
+        let source = iter.into_iter().collect::<QueryParamVec>();
+
+        for (index, param) in source.iter().enumerate() {
+            let key = param.name();
+
+            if let Some(bucket) = values.get_mut(key) {
+                bucket.push(index);
+            } else {
+                values.insert(key.to_owned(), smallvec![index]);
+            }
+        }
+
+        Self { source, values }
+    }
+}
+
+impl<'a> QueryParamVec<'a> {
     /// Returns an iterator over the parameters in their original order.
     pub fn iter(&self) -> slice::Iter<'_, QueryParam<'a>> {
         self.params.iter()
@@ -177,7 +221,7 @@ impl<'a> QueryParams<'a> {
     }
 }
 
-impl<'a> FromIterator<QueryParam<'a>> for QueryParams<'a> {
+impl<'a> FromIterator<QueryParam<'a>> for QueryParamVec<'a> {
     fn from_iter<I>(iter: I) -> Self
     where
         I: IntoIterator<Item = QueryParam<'a>>,
@@ -185,50 +229,6 @@ impl<'a> FromIterator<QueryParam<'a>> for QueryParams<'a> {
         Self {
             params: FromIterator::from_iter(iter),
         }
-    }
-}
-
-impl<'a> QueryParamMap<'a> {
-    /// Returns `true` if a param with the provided name exists.
-    pub fn contains(&self, predicate: &str) -> bool {
-        self.values.contains_key(predicate)
-    }
-
-    /// Returns the values associated with the given parameter name.
-    ///
-    /// If the name occurs multiple times, all occurrences are retained
-    /// in their original order.
-    ///
-    /// Returns an empty collection when no parameter with the given name
-    /// exists.
-    pub fn get(&self, name: &'static str) -> QueryParamValues<'a, '_> {
-        QueryParamValues {
-            name,
-            source: self.source.as_slice(),
-            indices: self.values.get(name).map_or(&[], AsRef::as_ref),
-        }
-    }
-}
-
-impl<'a> FromIterator<QueryParam<'a>> for QueryParamMap<'a> {
-    fn from_iter<I>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = QueryParam<'a>>,
-    {
-        let mut values = HashMap::<_, SmallVec<[usize; 1]>>::new();
-        let source = iter.into_iter().collect::<QueryParams>();
-
-        for (index, param) in source.iter().enumerate() {
-            let key = param.name();
-
-            if let Some(bucket) = values.get_mut(key) {
-                bucket.push(index);
-            } else {
-                values.insert(key.to_owned(), smallvec![index]);
-            }
-        }
-
-        Self { source, values }
     }
 }
 

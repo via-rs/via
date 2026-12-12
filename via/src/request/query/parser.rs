@@ -157,7 +157,13 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
         loop {
             match bytes.next() {
                 this @ (Some(&b'&') | None) => {
-                    let seen = &self.bytes[..self.index];
+                    // Safety:
+                    //
+                    // The validity of self.index is reestablished on every
+                    // invocation of next and it is only ever incremented when
+                    // a valid byte or byte sequence is emitted from the bytes
+                    // iterator at self.bytes.
+                    let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
                     if this.is_some() {
                         self.index += 1;
@@ -194,7 +200,14 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                         .and_then(|byte| {
                             // percent-encoded chars are 3 bytes
                             if self.total + 3 < MAX_BYTES {
-                                let seen = &self.bytes[..self.index];
+                                // Safety:
+                                //
+                                // The validity of self.index is reestablished on
+                                // every invocation of next and it is only ever
+                                // incremented when a valid byte or byte
+                                // sequence is emitted from the bytes
+                                // iterator at self.bytes.
+                                let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
                                 self.index += 3;
                                 self.total += 3;

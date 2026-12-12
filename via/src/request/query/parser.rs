@@ -51,6 +51,10 @@ fn after_percent_sign(iter: &mut slice::Iter<'_, u8>) -> Option<u8> {
     Some(h as u8 * 0x10 + l as u8)
 }
 
+fn byte_limit_exceeded() -> Error {
+    err!(400, "uri query exceeds {} byte limit", MAX_BYTES)
+}
+
 impl<'a> QueryParser<'a> {
     /// Creates a parser for the given query string.
     ///
@@ -80,12 +84,41 @@ impl<'a> Iterator for QueryParser<'a> {
 }
 
 impl MaybeDecoded {
-    fn decode(&mut self, bytes: &[u8], end: usize, byte: u8) {
+    fn chunk<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        eq_at: Option<usize>,
+    ) -> Option<Result<QueryParam<'a>, Error>> {
+        match self {
+            Self::Unencoded(start) => {
+                let bytes = bytes.get(*start..)?;
+
+                // Safety:
+                //
+                // SplitDecodeInclusive can only be constructed with a
+                // &str guaranteeing that self.input contains valid
+                // UTF-8.
+                let value = unsafe { str::from_utf8_unchecked(bytes) };
+
+                Some(Ok(QueryParam::new(value, eq_at)))
+            }
+            Self::Decoded(bytes) => {
+                // Decoded bytes can contain invalid UTF-8.
+                if let Ok(value) = String::from_utf8(std::mem::take(bytes)) {
+                    Some(Ok(QueryParam::owned(value, eq_at)))
+                } else {
+                    Some(Err(err!(400, "invalid UTF-8 sequence in uri query")))
+                }
+            }
+        }
+    }
+
+    fn decode(&mut self, bytes: &[u8], byte: u8) {
         match self {
             MaybeDecoded::Unencoded(start) => {
                 let mut buf = vec![byte];
 
-                if let Some(slice) = bytes.get(*start..end) {
+                if let Some(slice) = bytes.get(*start..) {
                     buf.extend_from_slice(slice);
                     buf.rotate_left(1);
                 }
@@ -112,37 +145,6 @@ impl MaybeDecoded {
     }
 }
 
-impl<'a> DecodeAndSplit<'a> {
-    fn chunk(
-        &mut self,
-        state: &mut MaybeDecoded,
-        eq_at: Option<usize>,
-    ) -> Option<Result<QueryParam<'a>, Error>> {
-        match state {
-            MaybeDecoded::Unencoded(start) => {
-                let bytes = self.bytes.get(*start..self.index)?;
-
-                // Safety:
-                //
-                // SplitDecodeInclusive can only be constructed with a
-                // &str guaranteeing that self.input contains valid
-                // UTF-8.
-                let value = unsafe { str::from_utf8_unchecked(bytes) };
-
-                Some(Ok(QueryParam::new(value, eq_at)))
-            }
-            MaybeDecoded::Decoded(bytes) => {
-                // Decoded bytes can contain invalid UTF-8.
-                if let Ok(value) = String::from_utf8(std::mem::take(bytes)) {
-                    Some(Ok(QueryParam::owned(value, eq_at)))
-                } else {
-                    Some(Err(err!(400, "invalid utf8 sequence in uri query")))
-                }
-            }
-        }
-    }
-}
-
 impl<'a> Iterator for DecodeAndSplit<'a> {
     type Item = Result<QueryParam<'a>, Error>;
 
@@ -154,17 +156,24 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
         loop {
             match bytes.next() {
                 this @ (Some(&b'&') | None) => {
-                    match self.chunk(&mut state, eq_at)? {
-                        Ok(next) => {
-                            self.index += 1;
-                            if next.is_empty() {
-                                if this.is_none() {
-                                    return None;
-                                } else {
-                                    state = MaybeDecoded::Unencoded(self.index);
-                                }
+                    let seen = &self.bytes[..self.index];
+
+                    self.index += 1;
+                    self.total += 1;
+
+                    match if self.total > MAX_BYTES {
+                        Err(byte_limit_exceeded())
+                    } else {
+                        state.chunk(seen, eq_at)?
+                    } {
+                        Ok(next) if next.len() > 0 => {
+                            return Some(Ok(next));
+                        }
+                        Ok(_) => {
+                            if this.is_none() {
+                                return None;
                             } else {
-                                return Some(Ok(next));
+                                state = MaybeDecoded::Unencoded(self.index);
                             }
                         }
                         Err(error) => {
@@ -174,13 +183,25 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     };
                 }
                 Some(&b'%') => {
-                    if let Some(byte) = after_percent_sign(&mut bytes) {
-                        state.decode(self.bytes, self.index, byte);
-                        self.index += 3;
-                        self.total += 2; // percent-encoded bytes
-                    } else {
+                    if let Err(error) = after_percent_sign(&mut bytes)
+                        .ok_or_else(|| err!(400, "invalid percent-encoding in uri query"))
+                        .and_then(|byte| {
+                            let seen = &self.bytes[..self.index];
+
+                            // percent-encoded chars are 3 bytes
+                            self.index += 3;
+                            self.total += 3;
+
+                            if self.total <= MAX_BYTES {
+                                state.decode(seen, byte);
+                                Ok(())
+                            } else {
+                                Err(byte_limit_exceeded())
+                            }
+                        })
+                    {
                         self.index = self.bytes.len();
-                        return Some(Err(err!(400, "invalid percent-encoding in uri query")));
+                        return Some(Err(error));
                     }
                 }
                 Some(byte) => {
@@ -191,18 +212,13 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     }
 
                     self.index += 1;
+                    self.total += 1;
+
+                    if self.total > MAX_BYTES {
+                        self.index = self.bytes.len();
+                        return Some(Err(byte_limit_exceeded()));
+                    }
                 }
-            };
-
-            self.total += 1;
-
-            if self.total > MAX_BYTES {
-                self.index = self.bytes.len();
-                return Some(Err(err!(
-                    400,
-                    "query string exceeded {} byte limit",
-                    MAX_BYTES,
-                )));
             }
         }
     }

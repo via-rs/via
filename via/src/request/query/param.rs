@@ -108,7 +108,7 @@ impl<'a> QueryParam<'a> {
 
     delegate! {
         to self.param() {
-            pub(super) fn is_empty(&self) -> bool;
+            pub(super) fn len(&self) -> usize;
         }
     }
 

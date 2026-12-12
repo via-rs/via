@@ -177,6 +177,7 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     if let Some(byte) = after_percent_sign(&mut bytes) {
                         state.decode(self.bytes, self.index, byte);
                         self.index += 3;
+                        self.total += 2; // percent-encoded bytes
                     } else {
                         self.index = self.bytes.len();
                         return Some(Err(err!(400, "invalid percent-encoding in uri query")));

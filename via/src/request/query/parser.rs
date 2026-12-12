@@ -189,7 +189,6 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                         Err(error) => {
                             self.index = self.bytes.len();
                             self.total = MAX_BYTES;
-
                             return Some(Err(error));
                         }
                     };
@@ -216,13 +215,12 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
 
                                 Ok(())
                             } else {
+                                self.total = MAX_BYTES;
                                 Err(byte_limit_exceeded())
                             }
                         })
                     {
                         self.index = self.bytes.len();
-                        self.total = MAX_BYTES;
-
                         return Some(Err(error));
                     }
                 }
@@ -239,7 +237,6 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     } else {
                         self.index = self.bytes.len();
                         self.total = MAX_BYTES;
-
                         return Some(Err(byte_limit_exceeded()));
                     }
                 }

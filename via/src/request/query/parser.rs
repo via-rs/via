@@ -1,4 +1,4 @@
-use percent_encoding::after_percent_sign;
+use std::slice;
 
 use super::param::QueryParam;
 use crate::{Error, err};
@@ -34,6 +34,21 @@ struct DecodeAndSplit<'a> {
     bytes: &'a [u8],
     index: usize,
     total: usize,
+}
+
+// Vendered from the percent-encoding crate until #1199 makes its way into a
+// release.
+//
+// https://github.com/servo/rust-url/pull/1199
+// https://github.com/servo/rust-url/blob/main/LICENSE-APACHE
+// https://github.com/servo/rust-url/blob/main/LICENSE-MIT
+#[inline(always)]
+fn after_percent_sign(iter: &mut slice::Iter<'_, u8>) -> Option<u8> {
+    let mut cloned_iter = iter.clone();
+    let h = char::from(*cloned_iter.next()?).to_digit(16)?;
+    let l = char::from(*cloned_iter.next()?).to_digit(16)?;
+    *iter = cloned_iter;
+    Some(h as u8 * 0x10 + l as u8)
 }
 
 impl<'a> QueryParser<'a> {

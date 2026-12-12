@@ -36,8 +36,8 @@
 //!
 //! [`QueryParam`] exposes the parameter name and optional value separately.
 //! [`QueryParams`] and [`QueryParamMap`] provide lookup methods that return
-//! [`QueryParamValue`](param::QueryParamValue), allowing optional values to
-//! be accessed, parsed, or converted through fallible operations.
+//! [`QueryParamValue`], allowing optional values to be accessed, parsed, or
+//! converted through fallible operations.
 //!
 //! Missing values are preserved as `None` when using optional accessors.
 //! Required-value conversions return an HTTP 400 Bad Request error when
@@ -59,5 +59,5 @@
 mod param;
 mod parser;
 
-pub use param::{QueryParam, QueryParamMap, QueryParams};
+pub use param::{QueryParam, QueryParamMap, QueryParamValue, QueryParamValues, QueryParams};
 pub use parser::QueryParser;

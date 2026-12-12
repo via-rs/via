@@ -42,7 +42,7 @@ impl<'a> QueryParser<'a> {
     /// The input is borrowed and is not modified. Percent-decoding and
     /// parameter splitting are performed lazily as the iterator advances.
     ///
-    /// The parser accepts at most 2048 bytes of query-string input.
+    /// The parser accepts at most `2048` bytes of query-string input.
     #[inline]
     pub fn new(input: &'a str) -> Self {
         Self {

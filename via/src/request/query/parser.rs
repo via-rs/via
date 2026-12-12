@@ -173,10 +173,10 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                             return Some(Ok(next));
                         }
                         Ok(_) => {
-                            if this.is_none() {
-                                return None;
-                            } else {
+                            if this.is_some() {
                                 state = MaybeDecoded::Unencoded(self.index);
+                            } else {
+                                return None;
                             }
                         }
                         Err(error) => {

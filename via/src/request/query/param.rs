@@ -194,9 +194,11 @@ impl<'a> QueryParamVec<'a> {
             name: predicate,
             text: self
                 .iter()
-                .map(|param| param.split())
-                .find(|&(name, _)| name == predicate)
-                .and_then(|(_, value)| value),
+                .find_map(|param| {
+                    let (name, value) = param.split();
+                    (name == predicate).then_some(value)
+                })
+                .flatten(),
         }
     }
 

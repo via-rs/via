@@ -261,7 +261,8 @@ impl Envelope {
     where
         T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        T::try_from(QueryParser::new(self.uri().query().unwrap_or("")))
+        let query = self.uri().query().unwrap_or("");
+        T::try_from(QueryParser::new(query))
     }
 
     /// Attempt to convert references to the path params in the request [`Uri`]

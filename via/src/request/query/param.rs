@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::slice;
 use std::str::FromStr;
 
-use crate::{Error, ResultExt, err};
+use crate::{Error, ResultExt};
 
 pub struct QueryParam<'a> {
     value: Cow<'a, str>,
@@ -207,7 +207,7 @@ impl<'a> ResultExt for QueryParamValue<'a> {
 
     fn into_result(self) -> Result<Self::Output, Error> {
         self.text
-            .ok_or_else(|| err!(400, "missing required query param: {}", self.name))
+            .ok_or_else(|| Error::require_query_param(self.name))
     }
 }
 

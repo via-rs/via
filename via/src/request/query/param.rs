@@ -192,10 +192,11 @@ impl<'a> QueryParamVec<'a> {
     pub fn first(&self, predicate: &'static str) -> QueryParamValue<'_> {
         QueryParamValue {
             name: predicate,
-            text: self.iter().find_map(|param| {
-                let (name, value) = param.split();
-                if name == predicate { value } else { None }
-            }),
+            text: self
+                .iter()
+                .map(|param| param.split())
+                .find(|&(name, _)| name == predicate)
+                .and_then(|(_, value)| value),
         }
     }
 

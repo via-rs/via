@@ -300,8 +300,8 @@ impl<'a, 'b: 'a> QueryParamValues<'a, 'b> {
     pub fn first(self) -> QueryParamValue<'a> {
         QueryParamValue {
             name: self.name,
-            text: self.indices.first().and_then(|&index| {
-                self.source.get(index).and_then(QueryParam::value)
+            text: self.indices.first().and_then(|index| {
+                self.source.get(*index).and_then(QueryParam::value)
                 //
             }),
         }
@@ -314,8 +314,8 @@ impl<'a, 'b: 'a> QueryParamValues<'a, 'b> {
     pub fn last(self) -> QueryParamValue<'a> {
         QueryParamValue {
             name: self.name,
-            text: self.indices.last().and_then(|&index| {
-                self.source.get(index).and_then(QueryParam::value)
+            text: self.indices.last().and_then(|index| {
+                self.source.get(*index).and_then(QueryParam::value)
                 //
             }),
         }

@@ -60,6 +60,10 @@ fn decode_error() -> Error {
     err!(400, "invalid percent-encoding in uri query")
 }
 
+fn utf8_error() -> Error {
+    err!(400, "invalid UTF-8 sequence in uri query")
+}
+
 impl<'a> QueryParser<'a> {
     /// Creates a parser for the given query string.
     ///
@@ -95,24 +99,18 @@ impl MaybeDecoded {
         eq_at: Option<usize>,
     ) -> Option<Result<QueryParam<'a>, Error>> {
         match self {
-            Self::Unencoded(start) => {
-                let bytes = bytes.get(*start..)?;
-
-                // Safety:
-                //
-                // SplitDecodeInclusive can only be constructed with a
-                // &str guaranteeing that self.input contains valid
-                // UTF-8.
-                let value = unsafe { str::from_utf8_unchecked(bytes) };
-
-                Some(Ok(QueryParam::new(value, eq_at)))
-            }
-            Self::Decoded(bytes) => {
-                // Decoded bytes can contain invalid UTF-8.
-                if let Ok(value) = String::from_utf8(std::mem::take(bytes)) {
+            Self::Unencoded(start) => bytes.get(*start..).map(|buf| {
+                if let Ok(value) = str::from_utf8(buf) {
+                    Ok(QueryParam::new(value, eq_at))
+                } else {
+                    Err(utf8_error())
+                }
+            }),
+            Self::Decoded(vec) => {
+                if let Ok(value) = String::from_utf8(std::mem::take(vec)) {
                     Some(Ok(QueryParam::owned(value, eq_at)))
                 } else {
-                    Some(Err(err!(400, "invalid UTF-8 sequence in uri query")))
+                    Some(Err(utf8_error()))
                 }
             }
         }

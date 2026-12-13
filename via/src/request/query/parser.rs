@@ -168,7 +168,7 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     self.index += 1;
                     self.total += 1;
 
-                    match if self.total < MAX_BYTES {
+                    match if self.total <= MAX_BYTES {
                         state.chunk(seen, eq_at)?
                     } else {
                         Err(byte_limit_exceeded())

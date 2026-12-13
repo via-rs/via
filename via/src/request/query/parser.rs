@@ -156,7 +156,7 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
 
         loop {
             match bytes.next() {
-                this @ (Some(&b'&') | None) => {
+                Some(&b'&') => {
                     // Safety:
                     //
                     // The validity of self.index is reestablished on every
@@ -165,12 +165,10 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     // iterator at self.bytes.
                     let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
-                    if this.is_some() {
-                        self.index += 1;
-                        self.total += 1;
-                    }
+                    self.index += 1;
+                    self.total += 1;
 
-                    match if self.total <= MAX_BYTES {
+                    match if self.total < MAX_BYTES {
                         state.chunk(seen, eq_at)?
                     } else {
                         Err(byte_limit_exceeded())
@@ -179,16 +177,10 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                             return Some(Ok(next));
                         }
                         Ok(_) => {
-                            if this.is_some() {
-                                state = MaybeDecoded::Unencoded(self.index);
-                            } else {
-                                self.index = self.bytes.len();
-                                return None;
-                            }
+                            state = MaybeDecoded::Unencoded(self.index);
                         }
                         Err(error) => {
                             self.index = self.bytes.len();
-                            self.total = MAX_BYTES;
                             return Some(Err(error));
                         }
                     };
@@ -236,9 +228,22 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                         self.total += 1;
                     } else {
                         self.index = self.bytes.len();
-                        self.total = MAX_BYTES;
                         return Some(Err(byte_limit_exceeded()));
                     }
+                }
+                None => {
+                    // Safety:
+                    //
+                    // The validity of self.index is reestablished on every
+                    // invocation of next and it is only ever incremented when
+                    // a valid byte or byte sequence is emitted from the bytes
+                    // iterator at self.bytes.
+                    let seen = unsafe { self.bytes.get_unchecked(..self.index) };
+
+                    return match state.chunk(seen, eq_at)? {
+                        Ok(next) => (next.len() > 0).then_some(Ok(next)),
+                        Err(error) => Some(Err(error)),
+                    };
                 }
             }
         }

@@ -56,14 +56,16 @@ impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndOffset<MAX> {
     type Error = via::Error;
 
     fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
-        parser.collect::<via::Result<QueryParamVec>>()?.try_into()
+        parser
+            .collect::<via::Result<QueryParamVec>>()
+            .and_then(|query| TryFrom::try_from(&query))
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParamVec<'_>> for LimitAndOffset<MAX> {
+impl<const MAX: i64> TryFrom<&'_ QueryParamVec<'_>> for LimitAndOffset<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParamVec<'_>) -> Result<Self, Self::Error> {
+    fn try_from(query: &QueryParamVec<'_>) -> Result<Self, Self::Error> {
         Ok(Self::new(
             query.first("limit").ok_and_then(str::parse)?,
             query.first("offset").ok_and_then(str::parse)?,
@@ -71,10 +73,10 @@ impl<const MAX: i64> TryFrom<QueryParamVec<'_>> for LimitAndOffset<MAX> {
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParamMap<'_>> for LimitAndOffset<MAX> {
+impl<const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for LimitAndOffset<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParamMap<'_>) -> Result<Self, Self::Error> {
+    fn try_from(query: &QueryParamMap<'_>) -> Result<Self, Self::Error> {
         Ok(Self::new(
             query.get("limit").first().ok_and_then(str::parse)?,
             query.get("offset").first().ok_and_then(str::parse)?,
@@ -115,14 +117,16 @@ impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndPage<MAX> {
     type Error = via::Error;
 
     fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
-        parser.collect::<via::Result<QueryParamVec>>()?.try_into()
+        parser
+            .collect::<via::Result<QueryParamVec>>()
+            .and_then(|query| TryFrom::try_from(&query))
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParamVec<'_>> for LimitAndPage<MAX> {
+impl<const MAX: i64> TryFrom<&'_ QueryParamVec<'_>> for LimitAndPage<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParamVec<'_>) -> via::Result<Self> {
+    fn try_from(query: &QueryParamVec<'_>) -> via::Result<Self> {
         Self::new(
             query.first("limit").ok_and_then(str::parse)?,
             query.first("page").ok_and_then(str::parse)?,
@@ -130,10 +134,10 @@ impl<const MAX: i64> TryFrom<QueryParamVec<'_>> for LimitAndPage<MAX> {
     }
 }
 
-impl<const MAX: i64> TryFrom<QueryParamMap<'_>> for LimitAndPage<MAX> {
+impl<const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for LimitAndPage<MAX> {
     type Error = via::Error;
 
-    fn try_from(query: QueryParamMap<'_>) -> via::Result<Self> {
+    fn try_from(query: &QueryParamMap<'_>) -> via::Result<Self> {
         Self::new(
             query.get("limit").first().ok_and_then(str::parse)?,
             query.get("page").first().ok_and_then(str::parse)?,

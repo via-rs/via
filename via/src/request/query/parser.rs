@@ -294,7 +294,7 @@ mod tests {
                 ("category", Some("electronics")),
                 ("category", Some("clothing")),
             ],
-            vec![("query", Some("books")), ("category", None)],
+            vec![("query", Some("books")), ("category", Some(""))],
             vec![("query", Some("100% organic")), ("category", Some("food"))],
             vec![
                 ("query", Some("books")),
@@ -316,7 +316,7 @@ mod tests {
             ],
             vec![("query", Some("books")), ("category", Some("fiction"))],
             vec![("query", Some("=books")), ("category", Some("fiction"))],
-            vec![("query", Some("books")), ("category", None)],
+            vec![("query", Some("books")), ("category", Some(""))],
             vec![("query", Some("books")), ("", Some("fiction"))],
             vec![("query", Some("books")), ("category", Some("fiction"))],
             vec![("query", Some("books")), ("category", Some("fiction"))],

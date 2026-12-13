@@ -13,15 +13,15 @@ use crate::{Error, ResultExt};
 /// value separated by the first literal `=` character.
 ///
 /// A parameter without a value and a parameter with an empty value are both
-/// represented as `None`.
+/// represented as `Some("")`.
 ///
 /// For example, `?flag`, `?flag=`, and `?flag=value` have the following
 /// representations:
 ///
 /// | Parameter | `name()` | `value()` |
 /// |---|---|---|
-/// | `flag` | `flag` | `None` |
-/// | `flag=` | `flag` | `None` |
+/// | `flag` | `flag` | `Some("")` |
+/// | `flag=` | `flag` | `Some("")` |
 /// | `flag=value` | `flag` | `Some("value")` |
 #[derive(Clone, Debug)]
 pub struct QueryParam<'a> {
@@ -91,7 +91,7 @@ impl<'a> QueryParam<'a> {
     /// Splits the parameter into its name and optional value.
     pub fn split(&self) -> (&str, Option<&str>) {
         match self.param().split_at_checked(self.eq_at) {
-            Some((name, "" | "=")) => (name, None),
+            Some((name, "" | "=")) => (name, Some("")),
             Some((name, value)) => (name, value.get(1..)),
             None => (self.param(), None),
         }
@@ -186,27 +186,22 @@ impl<'a> QueryParamVec<'a> {
 
     /// Returns the first parameter with the given name.
     ///
-    /// If the parameter occurs multiple times, only its first occurrence
-    /// is considered. Returns a value of `None` if the parameter is absent
-    /// or has no non-empty value.
+    /// If the parameter occurs multiple times, only its last occurrence is
+    /// considered. Returns `None` if no matching parameter exists.
     pub fn first(&self, predicate: &'static str) -> QueryParamValue<'_> {
         QueryParamValue {
             name: predicate,
-            text: self
-                .iter()
-                .find_map(|param| {
-                    let (name, value) = param.split();
-                    (name == predicate).then_some(value)
-                })
-                .flatten(),
+            text: self.iter().find_map(|param| {
+                let (name, value) = param.split();
+                if name == predicate { value } else { None }
+            }),
         }
     }
 
     /// Returns the last parameter with the given name.
     ///
-    /// If the parameter occurs multiple times, only its last occurrence
-    /// containing a non-empty value is considered. Returns a value of
-    /// `None` if no matching parameter with a value exists.
+    /// If the parameter occurs multiple times, only its last occurrence is
+    /// considered. Returns `None` if no matching parameter exists.
     pub fn last(&self, predicate: &'static str) -> QueryParamValue<'_> {
         QueryParamValue {
             name: predicate,

@@ -145,7 +145,7 @@ impl<'a> QueryParamMap<'a> {
     pub fn get(&self, name: &'static str) -> QueryParamValues<'a, '_> {
         QueryParamValues {
             name,
-            source: self.source.as_slice(),
+            source: self.source.params(),
             indices: self.values.get(name).map_or(&[], AsRef::as_ref),
         }
     }
@@ -176,7 +176,7 @@ impl<'a> FromIterator<QueryParam<'a>> for QueryParamMap<'a> {
 impl<'a> QueryParamVec<'a> {
     /// Returns an iterator over the parameters in their original order.
     pub fn iter(&self) -> slice::Iter<'_, QueryParam<'a>> {
-        self.params.iter()
+        self.params().iter()
     }
 
     /// Returns `true` if a param with the provided name exists.
@@ -212,10 +212,8 @@ impl<'a> QueryParamVec<'a> {
         }
     }
 
-    delegate! {
-        to self.params {
-            fn as_slice(&self) -> &[QueryParam<'a>];
-        }
+    fn params(&self) -> &[QueryParam<'a>] {
+        &self.params
     }
 }
 

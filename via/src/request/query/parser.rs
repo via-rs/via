@@ -56,6 +56,10 @@ fn byte_limit_exceeded() -> Error {
     err!(400, "uri query exceeds {} byte limit", MAX_BYTES)
 }
 
+fn decode_error() -> Error {
+    err!(400, "invalid percent-encoding in uri query")
+}
+
 impl<'a> QueryParser<'a> {
     /// Creates a parser for the given query string.
     ///
@@ -162,7 +166,7 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     // The validity of self.index is reestablished on every
                     // invocation of next and it is only ever incremented when
                     // a valid byte or byte sequence is emitted from the bytes
-                    // iterator at self.bytes.
+                    // iterator.
                     let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
                     self.index += 1;
@@ -186,34 +190,30 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     };
                 }
                 Some(&b'%') => {
-                    if let Err(error) = after_percent_sign(&mut bytes)
-                        .ok_or_else(|| err!(400, "invalid percent-encoding in uri query"))
-                        .and_then(|byte| {
-                            // percent-encoded chars are 3 bytes
-                            if self.total + 3 < MAX_BYTES {
-                                // Safety:
-                                //
-                                // The validity of self.index is reestablished on
-                                // every invocation of next and it is only ever
-                                // incremented when a valid byte or byte
-                                // sequence is emitted from the bytes
-                                // iterator at self.bytes.
-                                let seen = unsafe { self.bytes.get_unchecked(..self.index) };
+                    match after_percent_sign(&mut bytes) {
+                        Some(byte) if self.total + 3 < MAX_BYTES => {
+                            // Safety:
+                            //
+                            // The validity of self.index is reestablished on
+                            // every invocation of next and it is only ever
+                            // incremented when a valid byte or byte sequence
+                            // is emitted from the bytes iterator.
+                            let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
-                                self.index += 3;
-                                self.total += 3;
+                            self.index += 3;
+                            self.total += 3;
 
-                                state.decode(seen, byte);
-
-                                Ok(())
-                            } else {
+                            state.decode(seen, byte);
+                        }
+                        this @ (Some(_) | None) => {
+                            self.index = self.bytes.len();
+                            if this.is_some() {
                                 self.total = MAX_BYTES;
-                                Err(byte_limit_exceeded())
+                                return Some(Err(byte_limit_exceeded()));
+                            } else {
+                                return Some(Err(decode_error()));
                             }
-                        })
-                    {
-                        self.index = self.bytes.len();
-                        return Some(Err(error));
+                        }
                     }
                 }
                 Some(byte) => {
@@ -237,7 +237,7 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                     // The validity of self.index is reestablished on every
                     // invocation of next and it is only ever incremented when
                     // a valid byte or byte sequence is emitted from the bytes
-                    // iterator at self.bytes.
+                    // iterator.
                     let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
                     return match state.chunk(seen, eq_at)? {

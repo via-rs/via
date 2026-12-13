@@ -189,28 +189,29 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                 }
                 Some(&b'%') => {
                     match after_percent_sign(&mut bytes) {
-                        Some(byte) if self.total + 3 < MAX_BYTES => {
-                            // Safety:
-                            //
-                            // The validity of self.index is reestablished on
-                            // every invocation of next and it is only ever
-                            // incremented when a valid byte or byte sequence
-                            // is emitted from the bytes iterator.
-                            let seen = unsafe { self.bytes.get_unchecked(..self.index) };
+                        Some(byte) => {
+                            if self.total + 3 < MAX_BYTES {
+                                // Safety:
+                                //
+                                // The validity of self.index is reestablished on
+                                // every invocation of next and it is only ever
+                                // incremented when a valid byte or byte sequence
+                                // is emitted from the bytes iterator.
+                                let seen = unsafe { self.bytes.get_unchecked(..self.index) };
 
-                            self.index += 3;
-                            self.total += 3;
+                                self.index += 3;
+                                self.total += 3;
 
-                            state.decode(seen, byte);
-                        }
-                        this @ (Some(_) | None) => {
-                            self.index = self.bytes.len();
-                            if this.is_some() {
+                                state.decode(seen, byte);
+                            } else {
+                                self.index = self.bytes.len();
                                 self.total = MAX_BYTES;
                                 return Some(Err(byte_limit_exceeded()));
-                            } else {
-                                return Some(Err(decode_error()));
                             }
+                        }
+                        None => {
+                            self.index = self.bytes.len();
+                            return Some(Err(decode_error()));
                         }
                     }
                 }

@@ -54,8 +54,8 @@ impl Body for Detached {
         _: &mut Context,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         if self.src.has_remaining() {
-            let frame = Frame::data(detach(&mut self.src));
-            Poll::Ready(Some(Ok(frame)))
+            let buf = detach(&mut self.src);
+            Poll::Ready(Some(Ok(Frame::data(buf))))
         } else {
             Poll::Ready(None)
         }

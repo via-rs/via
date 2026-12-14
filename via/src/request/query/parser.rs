@@ -217,10 +217,11 @@ impl<'a> Iterator for DecodeAndSplit<'a> {
                 }
                 Some(byte) => {
                     if self.total < MAX_BYTES {
-                        if let Some(pos) = state.push(self.index, byte)
-                            && eq_at.is_none()
-                        {
-                            eq_at = Some(pos);
+                        #[allow(clippy::collapsible_if)] // readability
+                        if let Some(ref pos) = state.push(self.index, byte) {
+                            if eq_at.is_none() {
+                                eq_at = Some(*pos);
+                            }
                         }
 
                         self.index += 1;

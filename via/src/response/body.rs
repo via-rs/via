@@ -1,6 +1,6 @@
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use http_body::{Body, Frame, SizeHint};
-use http_body_util::{Full, combinators::UnsyncBoxBody};
+use http_body_util::combinators::UnsyncBoxBody;
 use std::fmt::{self, Debug, Formatter};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
@@ -13,16 +13,60 @@ pub struct ResponseBody {
     body: UnsyncBoxBody<Bytes, BoxError>,
 }
 
+/// A wrapper around `Bytes` that advances the cursor to the end by reading the
+/// bytes into a vec. Then the src buf's provenance is detached and a new
+/// `Bytes` is returned with provenance outside of a users terminal middleware.
+struct Detached {
+    src: Bytes,
+}
+
 struct ReadyBody {
-    body: Full<Bytes>,
+    body: Detached,
+}
+
+fn detach(src: &mut Bytes) -> Bytes {
+    let mut dest = Vec::with_capacity(src.len());
+
+    while src.has_remaining() {
+        let chunk = src.chunk();
+        dest.extend_from_slice(chunk);
+    }
+
+    *src = Bytes::new(); // Detach from userland.
+    Bytes::from(dest)
 }
 
 impl ReadyBody {
     #[inline]
     fn new(buf: Bytes) -> Self {
         Self {
-            body: Full::new(buf),
+            body: Detached { src: buf },
         }
+    }
+}
+
+impl Body for Detached {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if self.src.has_remaining() {
+            let frame = Frame::data(detach(&mut self.src));
+            Poll::Ready(Some(Ok(frame)))
+        } else {
+            Poll::Ready(None)
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.src.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.src.len() as u64)
     }
 }
 

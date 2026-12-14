@@ -112,6 +112,11 @@ impl<'a> QueryParam<'a> {
         }
     }
 
+    fn matching(&self, predicate: &'static str) -> Option<&str> {
+        let (name, value) = self.split();
+        if name == predicate { value } else { None }
+    }
+
     fn param(&self) -> &str {
         self.value.as_ref()
     }
@@ -191,10 +196,7 @@ impl<'a> QueryParamVec<'a> {
     pub fn first(&self, predicate: &'static str) -> QueryParamValue<'_> {
         QueryParamValue {
             name: predicate,
-            text: self.iter().find_map(|param| {
-                let (name, value) = param.split();
-                if name == predicate { value } else { None }
-            }),
+            text: self.iter().find_map(|q| q.matching(predicate)),
         }
     }
 
@@ -205,11 +207,14 @@ impl<'a> QueryParamVec<'a> {
     pub fn last(&self, predicate: &'static str) -> QueryParamValue<'_> {
         QueryParamValue {
             name: predicate,
-            text: self.iter().rev().find_map(|param| {
-                let (name, value) = param.split();
-                if name == predicate { value } else { None }
-            }),
+            text: self.iter().rev().find_map(|q| q.matching(predicate)),
         }
+    }
+
+    /// Returns an iterator over the values of the parameters with the given
+    /// name.
+    pub fn values(&self, predicate: &'static str) -> impl DoubleEndedIterator<Item = &str> {
+        self.iter().filter_map(move |q| q.matching(predicate))
     }
 
     fn params(&self) -> &[QueryParam<'a>] {
@@ -276,14 +281,10 @@ impl<'a> ResultExt for QueryParamValue<'a> {
 
 impl<'a, 'b: 'a> QueryParamValues<'a, 'b> {
     /// Returns an iterator over the parameter values in their original order.
-    ///
-    /// Parameters without a non-empty value are also yielded, represented
-    /// by [`QueryParamValue`] with `None`.
-    pub fn iter(self) -> impl DoubleEndedIterator<Item = QueryParamValue<'a>> {
-        self.indices.iter().map(move |index| QueryParamValue {
-            name: self.name,
-            text: self.source.get(*index).and_then(QueryParam::value),
-        })
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a str> {
+        self.indices
+            .iter()
+            .filter_map(|i| self.source.get(*i).and_then(|q| q.value()))
     }
 
     /// Returns the first occurrence of the parameter.

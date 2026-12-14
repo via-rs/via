@@ -5,8 +5,7 @@ use diesel::query_dsl::methods::{BoxedDsl, FilterDsl, LimitDsl};
 use diesel::{QueryDsl, sql_types};
 use std::fmt::Display;
 use std::str::FromStr;
-use via::ResultExt;
-use via::request::{QueryParamVec, QueryParser};
+use via::request::query::{QueryParamMap, QueryParamVec, QueryParser};
 
 use super::Paginate;
 use super::limit::{DEFAULT_MAX_LIMIT, Limit};
@@ -50,14 +49,48 @@ struct KeysetArgs<Pv, Tv> {
     value: (Pv, Tv),
 }
 
-fn parse_keyset_arg<T>(input: &str) -> via::Result<T>
+fn missing_tiebreaker(name: &str) -> via::Error {
+    via::err!(400, "missing tiebreaker argument in keyset \"?{}\".", name)
+}
+
+fn parse_keyset_args<'a, I, Pv, Tv>(
+    from: &'static str,
+    mut iter: I,
+) -> Option<via::Result<KeysetArgs<Pv, Tv>>>
+where
+    I: DoubleEndedIterator<Item = &'a str>,
+    Pv: FromStr,
+    <Pv as FromStr>::Err: Display,
+    Tv: FromStr,
+    <Tv as FromStr>::Err: Display,
+{
+    iter.next().map(|pivot| {
+        let tiebreaker = iter.next_back().ok_or_else(|| missing_tiebreaker(from))?;
+
+        Ok(KeysetArgs {
+            after: from == "after",
+            value: (
+                parse_keyset_arg(from, pivot, 0)?,
+                parse_keyset_arg(from, tiebreaker, 1)?,
+            ),
+        })
+    })
+}
+
+fn parse_keyset_arg<T>(name: &str, input: &str, index: usize) -> via::Result<T>
 where
     T: FromStr,
     <T as FromStr>::Err: Display,
 {
-    input
-        .parse()
-        .map_err(|_| via::err!(400, "invalid value provided as keyset argument"))
+    input.parse().map_err(|error| {
+        via::err!(
+            400,
+            "failed to parse keyset argument in \"?{}[{}]\". {}.",
+            name,
+            index,
+            &error,
+        )
+    })
 }
 
 impl<Pv, Tv, const MAX: i64> Keyset<Pv, Tv, MAX> {
@@ -65,22 +98,6 @@ impl<Pv, Tv, const MAX: i64> Keyset<Pv, Tv, MAX> {
         KeysetOf {
             lhs: (pivot, tiebreaker),
             rhs: self,
-        }
-    }
-}
-
-impl<Pv, Tv> KeysetArgs<Pv, Tv> {
-    fn after(pivot: Pv, tiebreaker: Tv) -> Self {
-        Self {
-            after: true,
-            value: (pivot, tiebreaker),
-        }
-    }
-
-    fn before(pivot: Pv, tiebreaker: Tv) -> Self {
-        Self {
-            after: false,
-            value: (pivot, tiebreaker),
         }
     }
 }
@@ -95,13 +112,12 @@ where
     type Error = via::Error;
 
     fn try_from(parser: QueryParser<'_>) -> Result<Self, Self::Error> {
-        parser
-            .collect::<via::Result<QueryParamVec>>()
-            .and_then(Self::try_from)
+        let query = parser.collect::<via::Result<_>>()?;
+        TryFrom::<&QueryParamVec>::try_from(&query)
     }
 }
 
-impl<Pv, Tv, const MAX: i64> TryFrom<QueryParamVec<'_>> for Keyset<Pv, Tv, MAX>
+impl<Pv, Tv, const MAX: i64> TryFrom<&'_ QueryParamVec<'_>> for Keyset<Pv, Tv, MAX>
 where
     Pv: FromStr,
     Tv: FromStr,
@@ -110,37 +126,41 @@ where
 {
     type Error = via::Error;
 
-    fn try_from(query: QueryParamVec<'_>) -> Result<Self, Self::Error> {
-        let limit = query
-            .first("limit")
-            .ok_and_then(str::parse)?
-            .unwrap_or_default();
+    fn try_from(query: &QueryParamVec<'_>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            limit: query
+                .first("limit")
+                .ok_and_then(str::parse)?
+                .unwrap_or_default(),
 
-        let value = query
-            .first("before")
-            .ok_and_then(parse_keyset_arg)
-            .and_then(|option| {
-                if option.is_some() {
-                    let tie = query
-                        .last("before")
-                        .into_result()
-                        .and_then(parse_keyset_arg)?;
-                    Ok(option.map(|pivot| KeysetArgs::before(pivot, tie)))
-                } else {
-                    let option = query.first("after").ok_and_then(parse_keyset_arg)?;
-                    if option.is_some() {
-                        let tie = query
-                            .last("after")
-                            .into_result()
-                            .and_then(parse_keyset_arg)?;
-                        Ok(option.map(|pivot| KeysetArgs::after(pivot, tie)))
-                    } else {
-                        Ok(None)
-                    }
-                }
-            })?;
+            value: parse_keyset_args("before", query.values("before"))
+                .or_else(|| parse_keyset_args("after", query.values("after")))
+                .transpose()?,
+        })
+    }
+}
 
-        Ok(Self { limit, value })
+impl<Pv, Tv, const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for Keyset<Pv, Tv, MAX>
+where
+    Pv: FromStr,
+    Tv: FromStr,
+    <Pv as FromStr>::Err: Display,
+    <Tv as FromStr>::Err: Display,
+{
+    type Error = via::Error;
+
+    fn try_from(query: &QueryParamMap<'_>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            limit: query
+                .get("limit")
+                .first()
+                .ok_and_then(str::parse)?
+                .unwrap_or_default(),
+
+            value: parse_keyset_args("before", query.get("before").iter())
+                .or_else(|| parse_keyset_args("after", query.get("after").iter()))
+                .transpose()?,
+        })
     }
 }
 

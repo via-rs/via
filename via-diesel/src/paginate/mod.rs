@@ -56,9 +56,8 @@ impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndOffset<MAX> {
     type Error = via::Error;
 
     fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
-        parser
-            .collect::<via::Result<QueryParamVec>>()
-            .and_then(|query| TryFrom::try_from(&query))
+        let query = parser.collect::<via::Result<_>>()?;
+        TryFrom::<&QueryParamVec>::try_from(&query)
     }
 }
 
@@ -117,9 +116,8 @@ impl<const MAX: i64> TryFrom<QueryParser<'_>> for LimitAndPage<MAX> {
     type Error = via::Error;
 
     fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
-        parser
-            .collect::<via::Result<QueryParamVec>>()
-            .and_then(|query| TryFrom::try_from(&query))
+        let query = parser.collect::<via::Result<_>>()?;
+        TryFrom::<&QueryParamVec>::try_from(&query)
     }
 }
 

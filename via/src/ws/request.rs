@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::app::Shared;
 use crate::error::Error;
-use crate::request::params::{self, PathParam, PathParams, QueryParams};
+use crate::request::params::{self, PathParam, PathParams};
+use crate::request::query::QueryParser;
 
 #[derive(Debug)]
 pub struct Request<App = ()> {
@@ -52,12 +53,15 @@ impl<App> Request<App> {
         PathParam::new(source, param, name)
     }
 
+    /// Parses the request URI's query string into the requested type.
+    ///
+    /// The query string is parsed lazily by [`QueryParser`] and converted into
+    /// `T` through [`TryFrom`].
     pub fn query<'a, T>(&'a self) -> crate::Result<T>
     where
-        T: TryFrom<QueryParams<'a>, Error = Error>,
+        T: TryFrom<QueryParser<'a>, Error = Error>,
     {
-        let query = self.envelope().uri().query();
-        T::try_from(QueryParams::new(query))
+        T::try_from(QueryParser::new(self.uri().query().unwrap_or("")))
     }
 
     pub fn params<'a, T>(&'a self) -> crate::Result<T>

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::app::Shared;
 use crate::error::Error;
-use crate::request::QueryParser;
 use crate::request::params::{self, PathParam, PathParams};
+use crate::request::query::QueryParser;
 
 #[derive(Debug)]
 pub struct Request<App = ()> {

@@ -5,8 +5,7 @@ pub use keyset::*;
 
 use diesel::helper_types::Offset;
 use diesel::query_dsl::methods::{LimitDsl, OffsetDsl};
-use via::request::query::QueryParamMap;
-use via::request::{QueryParamVec, QueryParser};
+use via::request::query::{QueryParamMap, QueryParamVec, QueryParser};
 
 use limit::{DEFAULT_MAX_LIMIT, Limit};
 

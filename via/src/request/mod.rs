@@ -9,7 +9,7 @@ mod payload;
 pub use body::{Aggregate, Coalesce, RequestBody};
 pub use params::PathParams;
 pub use payload::{Payload, Payloadz};
-pub use query::{QueryParamVec, QueryParser};
+pub use query::QueryParser;
 
 use cookie::CookieJar;
 use delegate::delegate;

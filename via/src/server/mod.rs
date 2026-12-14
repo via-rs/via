@@ -1,4 +1,4 @@
-//! Serve an [App](crate::App) over HTTP or HTTPS.
+//! Serve your app over HTTP or HTTPS.
 //!
 
 mod accept;

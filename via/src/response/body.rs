@@ -29,7 +29,9 @@ fn detach(src: &mut Bytes) -> Bytes {
 
     while src.has_remaining() {
         let chunk = src.chunk();
+
         dest.extend_from_slice(chunk);
+        src.advance(chunk.len());
     }
 
     *src = Bytes::new(); // Detach from userland.

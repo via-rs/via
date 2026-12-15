@@ -13,7 +13,7 @@ pub struct ResponseBody {
     body: UnsyncBoxBody<Bytes, BoxError>,
 }
 
-/// An `impl Body` that removes provenance of `src` and `dest` upon exhuastion.
+/// An `impl Body` that removes provenance of `src` and `dest` upon exhaustion.
 struct BufBody {
     src: Bytes,
 }
@@ -408,7 +408,7 @@ mod tests {
 
         assert!(
             body.is_end_stream(),
-            "is_end_frame() is true when exhuasted."
+            "is_end_frame() is true when exhausted."
         );
 
         assert_eq!(

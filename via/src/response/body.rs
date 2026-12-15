@@ -18,23 +18,29 @@ struct BufBody {
     src: Bytes,
 }
 
-/// A wrapper around `BufBody` that reifies the borrow before delegation.
-struct ReadyBody {
-    body: BufBody,
+fn detach(src: &mut Bytes, len: usize) -> Bytes {
+    let mut dest = Vec::with_capacity(len);
+
+    // Copy the bytes in `src` to `dest`.
+    dest.extend_from_slice(src.as_ref());
+
+    // Advance the cursor to EOF.
+    //
+    // The allocation for `dest` can panic.
+    // This is zero-cost defensive poisoning.
+    src.advance(len);
+
+    // Detach from userland.
+    *src = Bytes::new();
+
+    Bytes::from(dest)
 }
 
-fn detach(src: &mut Bytes) -> Bytes {
-    let mut dest = Vec::with_capacity(src.len());
-
-    while src.has_remaining() {
-        let chunk = src.chunk();
-
-        dest.extend_from_slice(chunk);
-        src.advance(chunk.len());
+impl BufBody {
+    #[inline]
+    fn new(src: Bytes) -> Self {
+        Self { src }
     }
-
-    *src = Bytes::new(); // Detach from userland.
-    Bytes::from(dest)
 }
 
 impl Body for BufBody {
@@ -47,8 +53,8 @@ impl Body for BufBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
 
-        if this.src.has_remaining() {
-            let buf = detach(&mut this.src);
+        if let len @ 1.. = this.src.len() {
+            let buf = detach(&mut this.src, len);
             Poll::Ready(Some(Ok(Frame::data(buf))))
         } else {
             Poll::Ready(None)
@@ -64,41 +70,11 @@ impl Body for BufBody {
     }
 }
 
-impl ReadyBody {
-    #[inline]
-    fn new(src: Bytes) -> Self {
-        Self {
-            body: BufBody { src },
-        }
-    }
-}
-
-impl Body for ReadyBody {
-    type Data = Bytes;
-    type Error = BoxError;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        context: &mut Context,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let this = &mut *self.get_mut(); // Reification.
-        Pin::new(&mut this.body).poll_frame(context)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
-    }
-}
-
 impl ResponseBody {
     /// Create a new [`ResponseBody`] from the provided `buf`.
     #[inline]
     pub fn new(buf: Bytes) -> Self {
-        Self::boxed(ReadyBody::new(buf))
+        Self::boxed(BufBody::new(buf))
     }
 
     /// Send an immediately available `buf` to a separately scheduled task before
@@ -127,7 +103,7 @@ impl ResponseBody {
     /// # }
     /// ```
     pub fn once(buf: Bytes) -> Self {
-        Self::spawn(ReadyBody::new(buf))
+        Self::spawn(BufBody::new(buf))
     }
 
     /// Create a new [`ResponseBody`] by wrapping `T` in an [`UnsyncBoxBody`].
@@ -284,7 +260,7 @@ mod tests {
     use std::task::{Context, Poll};
     use tokio::task;
 
-    use super::{PipeTask, ReadyBody, ResponseBody};
+    use super::{BufBody, PipeTask, ResponseBody};
     use crate::error::BoxError;
 
     const GREETING: Bytes = Bytes::from_static(b"Hello, world!");
@@ -304,7 +280,7 @@ mod tests {
     /// `ReadyBody`.
     struct YieldThenBody {
         did_yield: bool,
-        body: ReadyBody,
+        body: BufBody,
     }
 
     impl Body for ErrorBody {
@@ -357,7 +333,7 @@ mod tests {
     }
 
     impl YieldThenBody {
-        fn new(body: ReadyBody) -> Self {
+        fn new(body: BufBody) -> Self {
             Self {
                 did_yield: false,
                 body,
@@ -515,7 +491,7 @@ mod tests {
     async fn pipe_task_exits_when_src_is_exhausted() {
         let handle = Arc::new(());
         let body = ResponseBody::channel(|dest| {
-            let src = YieldThenBody::new(ReadyBody::new(GREETING));
+            let src = YieldThenBody::new(BufBody::new(GREETING));
             let pipe = PipeTask::new(src, dest);
             let handle = Arc::clone(&handle);
 

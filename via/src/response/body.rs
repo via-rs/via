@@ -1,9 +1,9 @@
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use http_body::{Body, Frame, SizeHint};
-use http_body_util::{Full, combinators::UnsyncBoxBody};
+use http_body_util::combinators::UnsyncBoxBody;
 use std::fmt::{self, Debug, Formatter};
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 use tokio::task;
 
 use super::channel::{ChannelBody, PipeTask, Sender};
@@ -13,43 +13,60 @@ pub struct ResponseBody {
     body: UnsyncBoxBody<Bytes, BoxError>,
 }
 
-struct ReadyBody {
-    body: Full<Bytes>,
+/// An `impl Body` that removes provenance of `src` and `dest` upon exhaustion.
+struct BufBody {
+    src: Bytes,
 }
 
-impl ReadyBody {
+fn detach(src: &mut Bytes, len: usize) -> Bytes {
+    let mut dest = Vec::with_capacity(len);
+
+    // Copy the bytes in `src` to `dest`.
+    dest.extend_from_slice(src.as_ref());
+
+    // Advance the cursor to EOF.
+    //
+    // The allocation for `dest` can panic.
+    // This is zero-cost defensive poisoning.
+    src.advance(len);
+
+    // Detach from userland.
+    *src = Bytes::new();
+
+    Bytes::from(dest)
+}
+
+impl BufBody {
     #[inline]
-    fn new(buf: Bytes) -> Self {
-        Self {
-            body: Full::new(buf),
-        }
+    fn new(src: Bytes) -> Self {
+        Self { src }
     }
 }
 
-impl Body for ReadyBody {
+impl Body for BufBody {
     type Data = Bytes;
     type Error = BoxError;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
-        context: &mut Context,
+        self: Pin<&mut Self>,
+        _: &mut Context,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        match ready!(Pin::new(&mut self.body).poll_frame(context)) {
-            Some(Ok(frame)) => Poll::Ready(Some(Ok(frame))),
-            None => Poll::Ready(None),
+        let this = self.get_mut();
 
-            // The error type of `self.body` is `Infallible`.
-            // At a minimum, this arm is a cold path. Ideally it is eliminated.
-            Some(Err(_)) => unreachable!(),
+        if let len @ 1.. = this.src.len() {
+            let buf = detach(&mut this.src, len);
+            Poll::Ready(Some(Ok(Frame::data(buf))))
+        } else {
+            Poll::Ready(None)
         }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
+        self.src.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
+        SizeHint::with_exact(self.src.len() as u64)
     }
 }
 
@@ -57,7 +74,7 @@ impl ResponseBody {
     /// Create a new [`ResponseBody`] from the provided `buf`.
     #[inline]
     pub fn new(buf: Bytes) -> Self {
-        Self::boxed(ReadyBody::new(buf))
+        Self::boxed(BufBody::new(buf))
     }
 
     /// Send an immediately available `buf` to a separately scheduled task before
@@ -86,7 +103,7 @@ impl ResponseBody {
     /// # }
     /// ```
     pub fn once(buf: Bytes) -> Self {
-        Self::spawn(ReadyBody::new(buf))
+        Self::spawn(BufBody::new(buf))
     }
 
     /// Create a new [`ResponseBody`] by wrapping `T` in an [`UnsyncBoxBody`].
@@ -243,7 +260,7 @@ mod tests {
     use std::task::{Context, Poll};
     use tokio::task;
 
-    use super::{PipeTask, ReadyBody, ResponseBody};
+    use super::{BufBody, PipeTask, ResponseBody};
     use crate::error::BoxError;
 
     const GREETING: Bytes = Bytes::from_static(b"Hello, world!");
@@ -263,7 +280,7 @@ mod tests {
     /// `ReadyBody`.
     struct YieldThenBody {
         did_yield: bool,
-        body: ReadyBody,
+        body: BufBody,
     }
 
     impl Body for ErrorBody {
@@ -316,7 +333,7 @@ mod tests {
     }
 
     impl YieldThenBody {
-        fn new(body: ReadyBody) -> Self {
+        fn new(body: BufBody) -> Self {
             Self {
                 did_yield: false,
                 body,
@@ -340,6 +357,70 @@ mod tests {
                 Poll::Pending
             }
         }
+    }
+
+    #[tokio::test]
+    async fn empty_yields_zero_frames() {
+        let mut body = ResponseBody::default();
+
+        assert!(
+            body.is_end_stream(),
+            "is_end_stream() is true for empty bodies."
+        );
+
+        assert_eq!(
+            0,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() is zero for empty bodies."
+        );
+
+        assert!(
+            body.frame().await.is_none(),
+            "an empty body produces zero frames.",
+        );
+    }
+
+    #[tokio::test]
+    async fn new_yields_exactly_one_frame() {
+        let mut body = ResponseBody::new(GREETING);
+
+        assert!(
+            !body.is_end_stream(),
+            "is_end_stream() is false when there are frames to yield."
+        );
+
+        assert_eq!(
+            GREETING.len() as u64,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() returns the length of `GREETING` as a u64.",
+        );
+
+        assert_eq!(
+            GREETING,
+            body.frame()
+                .await
+                .expect("`body` is not empty.")
+                .expect("`body` is infallible unless cancelled.")
+                .into_data()
+                .expect("`body` only produces data frames."),
+            "the bytes in the frame are equal to the bytes in `GREETING`.",
+        );
+
+        assert!(
+            body.is_end_stream(),
+            "is_end_frame() is true when exhausted."
+        );
+
+        assert_eq!(
+            0,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() transitions from the original length to zero."
+        );
+
+        assert!(
+            body.frame().await.is_none(),
+            "subsequent attempts to read the next frame are `None`."
+        );
     }
 
     #[tokio::test]
@@ -474,7 +555,7 @@ mod tests {
     async fn pipe_task_exits_when_src_is_exhausted() {
         let handle = Arc::new(());
         let body = ResponseBody::channel(|dest| {
-            let src = YieldThenBody::new(ReadyBody::new(GREETING));
+            let src = YieldThenBody::new(BufBody::new(GREETING));
             let pipe = PipeTask::new(src, dest);
             let handle = Arc::clone(&handle);
 

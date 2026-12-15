@@ -3,7 +3,7 @@ use http_body::{Body, Frame, SizeHint};
 use http_body_util::combinators::UnsyncBoxBody;
 use std::fmt::{self, Debug, Formatter};
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 use tokio::task;
 
 use super::channel::{ChannelBody, PipeTask, Sender};
@@ -13,15 +13,14 @@ pub struct ResponseBody {
     body: UnsyncBoxBody<Bytes, BoxError>,
 }
 
-/// A wrapper around `Bytes` that advances the cursor to the end by reading the
-/// bytes into a vec. Then the src buf's provenance is detached and a new
-/// `Bytes` is returned with provenance outside of a users terminal middleware.
-struct Detached {
+/// An `impl Body` that removes provenance of `src` and `dest` upon exhuastion.
+struct BufBody {
     src: Bytes,
 }
 
+/// A wrapper around `BufBody` that reifies the borrow before delegation.
 struct ReadyBody {
-    body: Detached,
+    body: BufBody,
 }
 
 fn detach(src: &mut Bytes) -> Bytes {
@@ -38,25 +37,18 @@ fn detach(src: &mut Bytes) -> Bytes {
     Bytes::from(dest)
 }
 
-impl ReadyBody {
-    #[inline]
-    fn new(buf: Bytes) -> Self {
-        Self {
-            body: Detached { src: buf },
-        }
-    }
-}
-
-impl Body for Detached {
+impl Body for BufBody {
     type Data = Bytes;
     type Error = BoxError;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         _: &mut Context,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        if self.src.has_remaining() {
-            let buf = detach(&mut self.src);
+        let this = self.get_mut();
+
+        if this.src.has_remaining() {
+            let buf = detach(&mut this.src);
             Poll::Ready(Some(Ok(Frame::data(buf))))
         } else {
             Poll::Ready(None)
@@ -72,22 +64,25 @@ impl Body for Detached {
     }
 }
 
+impl ReadyBody {
+    #[inline]
+    fn new(src: Bytes) -> Self {
+        Self {
+            body: BufBody { src },
+        }
+    }
+}
+
 impl Body for ReadyBody {
     type Data = Bytes;
     type Error = BoxError;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         context: &mut Context,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        match ready!(Pin::new(&mut self.body).poll_frame(context)) {
-            Some(Ok(frame)) => Poll::Ready(Some(Ok(frame))),
-            None => Poll::Ready(None),
-
-            // The error type of `self.body` is `Infallible`.
-            // At a minimum, this arm is a cold path. Ideally it is eliminated.
-            Some(Err(_)) => unreachable!(),
-        }
+        let this = &mut *self.get_mut(); // Reification.
+        Pin::new(&mut this.body).poll_frame(context)
     }
 
     fn is_end_stream(&self) -> bool {

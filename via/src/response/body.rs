@@ -360,6 +360,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_yields_zero_frames() {
+        let mut body = ResponseBody::default();
+
+        assert!(
+            body.is_end_stream(),
+            "is_end_stream() is true for empty bodies."
+        );
+
+        assert_eq!(
+            0,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() is zero for empty bodies."
+        );
+
+        assert!(
+            body.frame().await.is_none(),
+            "an empty body produces zero frames.",
+        );
+    }
+
+    #[tokio::test]
+    async fn new_yields_exactly_one_frame() {
+        let mut body = ResponseBody::new(GREETING);
+
+        assert!(
+            !body.is_end_stream(),
+            "is_end_stream() is false when there are frames to yield."
+        );
+
+        assert_eq!(
+            GREETING.len() as u64,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() returns the length of `GREETING` as a u64.",
+        );
+
+        assert_eq!(
+            GREETING,
+            body.frame()
+                .await
+                .expect("`body` is not empty.")
+                .expect("`body` is infallible unless cancelled.")
+                .into_data()
+                .expect("`body` only produces data frames."),
+            "the bytes in the frame are equal to the bytes in `GREETING`.",
+        );
+
+        assert!(
+            body.is_end_stream(),
+            "is_end_frame() is true when exhuasted."
+        );
+
+        assert_eq!(
+            0,
+            body.size_hint().exact().expect("size hint is exact."),
+            "size_hint() transitions from the original length to zero."
+        );
+
+        assert!(
+            body.frame().await.is_none(),
+            "subsequent attempts to read the next frame are `None`."
+        );
+    }
+
+    #[tokio::test]
     async fn once_yields_exactly_one_frame() {
         let mut body = ResponseBody::once(GREETING);
         let first = body

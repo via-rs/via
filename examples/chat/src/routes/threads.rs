@@ -5,7 +5,7 @@ use http::StatusCode;
 use serde::Serialize;
 use via::{Error, Payload, Response, ResultExt};
 use via_diesel::paginate::{Keyset, LimitAndOffset, PER_PAGE};
-use via_diesel::{AsyncQueryDsl, Paginate};
+use via_diesel::{AsyncQueryDsl, ExpressionExt, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
 use super::channels::Subscriber;
@@ -21,41 +21,24 @@ async fn index(request: Request, _: Next) -> via::Result {
 
     // Source keyset arguments from the URI query.
     // If the limit query param is > the default per page, 400 Bad Request.
-    let by_keyset = request
-        .query::<Keyset<Iso8601, Id, PER_PAGE>>()?
-        .of(threads::created_at, threads::id);
-
-    // Preemptively free up stack space.
-    // This route requires multiple round trips to the database.
-    let app = request.into_app();
+    let keyset = request.query::<Keyset<Iso8601, Id, PER_PAGE>>()?;
 
     // Load a page of threads.
     let mut feed = {
         // Checkout a database connection.
-        let mut connection = app.database().get().await?;
+        let mut connection = request.app().database().get().await?;
 
-        // Apply the order and keyset to the ThreadWithUser query.
-        //
-        // Paginating by keyset require boxing the query and we have to branch
-        // on `parent_id` to support the replies resource.
-        let mut query = ThreadWithUser::query().order(recent()).page(by_keyset);
-
-        if let Some(thread_id) = context.thread_id() {
-            let expr = threads::channel_id
-                .eq(context.channel_id())
-                .and(threads::thread_id.eq(thread_id));
-
-            query = query.filter(expr);
-        } else {
-            let expr = threads::channel_id
-                .eq(context.channel_id())
-                .and(threads::thread_id.is_null());
-
-            query = query.filter(expr);
-        }
-
-        // Load the threads in the channel, paginated `by_keyset`.
-        let threads = query.load_async(&mut connection).await?;
+        // Load the channels threads threads in the provided keyset.
+        let threads = ThreadWithUser::query()
+            .page(keyset.of(threads::created_at, threads::id))
+            .order(recent())
+            .filter(
+                threads::channel_id
+                    .eq(context.channel_id())
+                    .and(threads::thread_id.eq_opt(context.thread_id())),
+            )
+            .load_async(&mut connection)
+            .await?;
 
         // Side load the reactions to the threads in `threads`.
         Reaction::to_threads(&mut connection, threads).await?
@@ -159,17 +142,11 @@ async fn destroy(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadMemberContext::try_from(&request)?;
 
-    // Checkout a database connection and perform the delete.
+    // Checkout a database connection and delete the thread that matches the
+    // request context.
     let (interest, id) = hurry!(async {
         let mut connection = request.app().database().get().await?;
-
-        diesel::delete(threads::table)
-            // Convert the context derived from the request into a boxed filter
-            // expression that filters the delete by id, thread_id, and user_id.
-            .filter(context.to_delete_where())
-            .returning((threads::channel_id, threads::id))
-            .get_result_async::<(Id, Id)>(&mut connection)
-            .await
+        Thread::destroy(&mut connection, &context).await
     })?;
 
     // Generate the response before dispatching the notification. Usually

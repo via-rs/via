@@ -102,27 +102,6 @@ impl ThreadMemberContext {
         }
     }
 
-    pub fn to_delete_where(&self) -> BoxedFilterExpr<'_, threads::table> {
-        if let Some(reply_id) = self.reply_id() {
-            Box::new(
-                threads::id
-                    .eq(reply_id)
-                    .and(threads::user_id.eq(self.user_id()))
-                    .and(threads::thread_id.eq(self.thread_id()))
-                    .and(threads::channel_id.eq(self.channel_id())),
-            )
-        } else {
-            Box::new(
-                threads::id
-                    .eq(self.thread_id())
-                    .and(threads::user_id.eq(self.user_id()))
-                    .and(threads::thread_id.is_null())
-                    .and(threads::channel_id.eq(self.channel_id()))
-                    .nullable(),
-            )
-        }
-    }
-
     pub(crate) fn params(&self) -> &ThreadParams {
         &self.params
     }

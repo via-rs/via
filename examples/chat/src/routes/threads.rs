@@ -4,7 +4,7 @@ use diesel::{BoolExpressionMethods, BoxableExpression, ExpressionMethods, QueryD
 use http::StatusCode;
 use serde::Serialize;
 use via::{Error, Payload, Response, ResultExt};
-use via_diesel::paginate::{Keyset, LimitAndOffset, PER_PAGE};
+use via_diesel::paginate::{BeforeKeyset, KeysetAndLimit, LimitAndOffset, PER_PAGE};
 use via_diesel::{AsyncQueryDsl, ExpressionExt, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
@@ -19,26 +19,35 @@ async fn index(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadCollectionContext::try_from(&request)?;
 
-    // Source keyset arguments from the URI query.
-    // If the limit query param is > the default per page, 400 Bad Request.
-    let keyset = request.query::<Keyset<Iso8601, Id, PER_PAGE>>()?;
+    // Parse limit and keyset parameters from the URI query.
+    let keyset = request.query::<KeysetAndLimit<BeforeKeyset<Iso8601, Id>, PER_PAGE>>()?;
 
     // Load a page of threads.
     let mut feed = {
         // Checkout a database connection.
         let mut connection = request.app().database().get().await?;
 
-        // Load the channels threads threads in the provided keyset.
-        let threads = ThreadWithUser::query()
-            .page(keyset.of(threads::created_at, threads::id))
+        // The default query without a keyset filter.
+        let page = ThreadWithUser::query()
+            .limit(keyset.limit())
             .order(recent())
             .filter(
                 threads::channel_id
                     .eq(context.channel_id())
                     .and(threads::thread_id.eq_opt(context.thread_id())),
-            )
-            .load_async(&mut connection)
-            .await?;
+            );
+
+        // Load the page of threads.
+        let threads = match keyset.before() {
+            // Most recent.
+            None => page.load_async(&mut connection).await?,
+            // If a before keyset was provided, apply it.
+            Some(before) => {
+                page.filter(before.bind(threads::created_at, threads::id))
+                    .load_async(&mut connection)
+                    .await?
+            }
+        };
 
         // Side load the reactions to the threads in `threads`.
         Reaction::to_threads(&mut connection, threads).await?

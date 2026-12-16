@@ -1,83 +1,44 @@
-use diesel::dsl::{self as sql, IntoBoxed};
+use diesel::dsl::{self as sql};
 use diesel::expression::{AsExpression, Expression};
 use diesel::expression_methods::{BoolExpressionMethods, ExpressionMethods};
-use diesel::query_dsl::methods::{BoxedDsl, FilterDsl, LimitDsl};
-use diesel::{QueryDsl, sql_types};
+use diesel::sql_types;
 use std::fmt::Display;
 use std::str::FromStr;
 use via::request::query::{QueryParamMap, QueryParamVec, QueryParser};
 
-use super::Paginate;
-use super::limit::{DEFAULT_MAX_LIMIT, Limit};
+use super::limit::Limit;
 
-#[cfg(feature = "postgres")]
-type Db = diesel::pg::Pg;
+pub trait Keyset {
+    type Pivot;
+    type Tiebreaker;
 
-#[cfg(feature = "mysql")]
-type Db = diesel::mysql::Mysql;
+    const NAME: &'static str;
+}
 
-#[cfg(feature = "sqlite")]
-type Db = diesel::sqlite::Sqlite;
+pub struct AfterKeyset<Pivot, Tiebreaker> {
+    pivot: Pivot,
+    tiebreaker: Tiebreaker,
+}
 
-type PivotValueExpr<Pc, Pv> = <Pv as AsExpression<sql::SqlTypeOf<Pc>>>::Expression;
-type TiebreakerValueExpr<Tc, Tv> = <Tv as AsExpression<sql::SqlTypeOf<Tc>>>::Expression;
+pub struct BeforeKeyset<Pivot, Tiebreaker> {
+    pivot: Pivot,
+    tiebreaker: Tiebreaker,
+}
 
-type AfterKeyset<Pc, Tc, Pv, Tv> = sql::Or<
-    sql::Gt<Pc, PivotValueExpr<Pc, Pv>>,
-    sql::And<sql::Eq<Pc, PivotValueExpr<Pc, Pv>>, sql::Gt<Tc, TiebreakerValueExpr<Tc, Tv>>>,
->;
-
-type BeforeKeyset<Pc, Tc, Pv, Tv> = sql::Or<
-    sql::Lt<Pc, PivotValueExpr<Pc, Pv>>,
-    sql::And<sql::Eq<Pc, PivotValueExpr<Pc, Pv>>, sql::Lt<Tc, TiebreakerValueExpr<Tc, Tv>>>,
->;
-
-#[derive(Debug)]
-pub struct Keyset<Pivot, Tiebreaker, const MAX: i64 = DEFAULT_MAX_LIMIT> {
+pub struct KeysetAndLimit<T, const MAX: i64> {
+    keyset: Option<T>,
     limit: Limit<MAX>,
-    value: Option<KeysetArgs<Pivot, Tiebreaker>>,
 }
 
-pub struct KeysetOf<Pc, Tc, Pv, Tv, const MAX: i64> {
-    lhs: (Pc, Tc),
-    rhs: Keyset<Pv, Tv, MAX>,
+fn missing_tiebreaker_in(name: &str) -> via::Error {
+    via::err!(
+        400,
+        "missing tiebreaker argument in keyset query param \"{}\".",
+        name
+    )
 }
 
-#[derive(Debug)]
-struct KeysetArgs<Pv, Tv> {
-    after: bool,
-    value: (Pv, Tv),
-}
-
-fn missing_tiebreaker(name: &str) -> via::Error {
-    via::err!(400, "missing tiebreaker argument in keyset \"?{}\".", name)
-}
-
-fn parse_keyset_args<'a, I, Pv, Tv>(
-    from: &'static str,
-    mut iter: I,
-) -> Option<via::Result<KeysetArgs<Pv, Tv>>>
-where
-    I: DoubleEndedIterator<Item = &'a str>,
-    Pv: FromStr,
-    <Pv as FromStr>::Err: Display,
-    Tv: FromStr,
-    <Tv as FromStr>::Err: Display,
-{
-    iter.next().map(|pivot| {
-        let tiebreaker = iter.next_back().ok_or_else(|| missing_tiebreaker(from))?;
-
-        Ok(KeysetArgs {
-            after: from == "after",
-            value: (
-                parse_keyset_arg(from, pivot, 0)?,
-                parse_keyset_arg(from, tiebreaker, 1)?,
-            ),
-        })
-    })
-}
-
-fn parse_keyset_arg<T>(name: &str, input: &str, index: usize) -> via::Result<T>
+fn parse_keyset_arg<T>(ty: &str, name: &str, input: &str) -> via::Result<T>
 where
     T: FromStr,
     <T as FromStr>::Err: Display,
@@ -85,160 +46,213 @@ where
     input.parse().map_err(|error| {
         via::err!(
             400,
-            "failed to parse keyset argument in \"?{}[{}]\". {}.",
+            "failed to parse keyset {} argument in query param \"{}\". {}.",
+            ty,
             name,
-            index,
             &error,
         )
     })
 }
 
-impl<Pv, Tv, const MAX: i64> Keyset<Pv, Tv, MAX> {
-    pub fn of<Pc, Tc>(self, pivot: Pc, tiebreaker: Tc) -> KeysetOf<Pc, Tc, Pv, Tv, MAX> {
-        KeysetOf {
-            lhs: (pivot, tiebreaker),
-            rhs: self,
+impl<Pivot, Tiebreaker> AfterKeyset<Pivot, Tiebreaker> {
+    pub fn bind<'a, Lhs0, Lhs1>(
+        &'a self,
+        lhs0: Lhs0,
+        lhs1: Lhs1,
+    ) -> sql::Or<
+        sql::Gt<Lhs0, &'a Pivot>,
+        sql::And<sql::Eq<Lhs0, &'a Pivot>, sql::Gt<Lhs1, &'a Tiebreaker>>,
+    >
+    where
+        // The pivot column implements `Expression` with `ExpressionMethods` and
+        // when evaluated, it's `SqlType` is not null.
+        //
+        Lhs0: Expression + ExpressionMethods + Copy,
+        <Lhs0 as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
+        //
+        // The tiebreaker column implements `Expression` with `ExpressionMethods`
+        // and when evaluated, it's `SqlType` is not null.
+        //
+        Lhs1: Expression + ExpressionMethods + Copy,
+        <Lhs1 as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
+        //
+        // The value expressions have the same SqlType as their respective columns
+        // and implement `Copy + Send`.
+        //
+        &'a Pivot: AsExpression<sql::SqlTypeOf<Lhs0>>,
+        &'a Tiebreaker: AsExpression<sql::SqlTypeOf<Lhs1>>,
+    {
+        lhs0.gt(&self.pivot)
+            .or(lhs0.eq(&self.pivot).and(lhs1.gt(&self.tiebreaker)))
+    }
+}
+
+impl<Pivot, Tiebreaker> Keyset for AfterKeyset<Pivot, Tiebreaker> {
+    type Pivot = Pivot;
+    type Tiebreaker = Tiebreaker;
+
+    const NAME: &'static str = "after";
+}
+
+impl<Pivot, Tiebreaker> From<(Pivot, Tiebreaker)> for AfterKeyset<Pivot, Tiebreaker> {
+    fn from(value: (Pivot, Tiebreaker)) -> Self {
+        Self {
+            pivot: value.0,
+            tiebreaker: value.1,
         }
     }
 }
 
-impl<Pv, Tv, const MAX: i64> TryFrom<QueryParser<'_>> for Keyset<Pv, Tv, MAX>
+impl<Pivot, Tiebreaker> Keyset for BeforeKeyset<Pivot, Tiebreaker> {
+    type Pivot = Pivot;
+    type Tiebreaker = Tiebreaker;
+
+    const NAME: &'static str = "before";
+}
+
+impl<Pivot, Tiebreaker> BeforeKeyset<Pivot, Tiebreaker> {
+    pub fn bind<'a, Lhs0, Lhs1>(
+        &'a self,
+        lhs0: Lhs0,
+        lhs1: Lhs1,
+    ) -> sql::Or<
+        sql::Lt<Lhs0, &'a Pivot>,
+        sql::And<sql::Eq<Lhs0, &'a Pivot>, sql::Lt<Lhs1, &'a Tiebreaker>>,
+    >
+    where
+        // The pivot column implements `Expression` with `ExpressionMethods` and
+        // when evaluated, it's `SqlType` is not null.
+        //
+        Lhs0: Expression + ExpressionMethods + Copy,
+        <Lhs0 as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
+        //
+        // The tiebreaker column implements `Expression` with `ExpressionMethods`
+        // and when evaluated, it's `SqlType` is not null.
+        //
+        Lhs1: Expression + ExpressionMethods + Copy,
+        <Lhs1 as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
+        //
+        // The value expressions have the same SqlType as their respective columns
+        // and implement `Copy + Send`.
+        //
+        &'a Pivot: AsExpression<sql::SqlTypeOf<Lhs0>>,
+        &'a Tiebreaker: AsExpression<sql::SqlTypeOf<Lhs1>>,
+    {
+        lhs0.lt(&self.pivot)
+            .or(lhs0.eq(&self.pivot).and(lhs1.lt(&self.tiebreaker)))
+    }
+}
+
+impl<Pivot, Tiebreaker> From<(Pivot, Tiebreaker)> for BeforeKeyset<Pivot, Tiebreaker> {
+    fn from(value: (Pivot, Tiebreaker)) -> Self {
+        Self {
+            pivot: value.0,
+            tiebreaker: value.1,
+        }
+    }
+}
+
+impl<T, const MAX: i64> KeysetAndLimit<T, MAX> {
+    pub fn limit(&self) -> i64 {
+        self.limit.value()
+    }
+}
+
+impl<Pivot, Tiebreaker, const MAX: i64> KeysetAndLimit<AfterKeyset<Pivot, Tiebreaker>, MAX> {
+    pub fn after(&self) -> Option<&AfterKeyset<Pivot, Tiebreaker>> {
+        self.keyset.as_ref()
+    }
+}
+
+impl<Pivot, Tiebreaker, const MAX: i64> KeysetAndLimit<BeforeKeyset<Pivot, Tiebreaker>, MAX> {
+    pub fn before(&self) -> Option<&BeforeKeyset<Pivot, Tiebreaker>> {
+        self.keyset.as_ref()
+    }
+}
+
+impl<T, const MAX: i64> TryFrom<QueryParser<'_>> for KeysetAndLimit<T, MAX>
 where
-    Pv: FromStr,
-    Tv: FromStr,
-    <Pv as FromStr>::Err: Display,
-    <Tv as FromStr>::Err: Display,
+    T: Keyset + From<(T::Pivot, T::Tiebreaker)>,
+    T::Pivot: FromStr,
+    <T::Pivot as FromStr>::Err: Display,
+    T::Tiebreaker: FromStr,
+    <T::Tiebreaker as FromStr>::Err: Display,
 {
     type Error = via::Error;
 
-    fn try_from(parser: QueryParser<'_>) -> Result<Self, Self::Error> {
+    fn try_from(parser: QueryParser<'_>) -> via::Result<Self> {
         let query = parser.collect::<via::Result<_>>()?;
         TryFrom::<&QueryParamVec>::try_from(&query)
     }
 }
 
-impl<Pv, Tv, const MAX: i64> TryFrom<&'_ QueryParamVec<'_>> for Keyset<Pv, Tv, MAX>
+impl<T, const MAX: i64> TryFrom<&'_ QueryParamVec<'_>> for KeysetAndLimit<T, MAX>
 where
-    Pv: FromStr,
-    Tv: FromStr,
-    <Pv as FromStr>::Err: Display,
-    <Tv as FromStr>::Err: Display,
+    T: Keyset + From<(T::Pivot, T::Tiebreaker)>,
+    T::Pivot: FromStr,
+    <T::Pivot as FromStr>::Err: Display,
+    T::Tiebreaker: FromStr,
+    <T::Tiebreaker as FromStr>::Err: Display,
 {
     type Error = via::Error;
 
     fn try_from(query: &QueryParamVec<'_>) -> Result<Self, Self::Error> {
+        let keyset_opt = {
+            let mut iter = query.values(T::NAME);
+            iter.next().map(|pivot| {
+                iter.next_back()
+                    .ok_or_else(|| missing_tiebreaker_in(T::NAME))
+                    .and_then(|tiebreaker| {
+                        Ok(T::from((
+                            parse_keyset_arg("pivot", T::NAME, pivot)?,
+                            parse_keyset_arg("tiebreaker", T::NAME, tiebreaker)?,
+                        )))
+                    })
+            })
+        };
+
         Ok(Self {
+            keyset: keyset_opt.transpose()?,
             limit: query
                 .first("limit")
                 .ok_and_then(str::parse)?
                 .unwrap_or_default(),
-
-            value: parse_keyset_args("before", query.values("before"))
-                .or_else(|| parse_keyset_args("after", query.values("after")))
-                .transpose()?,
         })
     }
 }
 
-impl<Pv, Tv, const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for Keyset<Pv, Tv, MAX>
+impl<T, const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for KeysetAndLimit<T, MAX>
 where
-    Pv: FromStr,
-    Tv: FromStr,
-    <Pv as FromStr>::Err: Display,
-    <Tv as FromStr>::Err: Display,
+    T: Keyset + From<(T::Pivot, T::Tiebreaker)>,
+    T::Pivot: FromStr,
+    <T::Pivot as FromStr>::Err: Display,
+    T::Tiebreaker: FromStr,
+    <T::Tiebreaker as FromStr>::Err: Display,
 {
     type Error = via::Error;
 
     fn try_from(query: &QueryParamMap<'_>) -> Result<Self, Self::Error> {
+        let keyset_opt = {
+            let mut iter = query.get(T::NAME).iter();
+            iter.next().map(|pivot| {
+                iter.next_back()
+                    .ok_or_else(|| missing_tiebreaker_in(T::NAME))
+                    .and_then(|tiebreaker| {
+                        Ok(T::from((
+                            parse_keyset_arg("pivot", T::NAME, pivot)?,
+                            parse_keyset_arg("tiebreaker", T::NAME, tiebreaker)?,
+                        )))
+                    })
+            })
+        };
+
         Ok(Self {
+            keyset: keyset_opt.transpose()?,
             limit: query
                 .get("limit")
                 .first()
                 .ok_and_then(str::parse)?
                 .unwrap_or_default(),
-
-            value: parse_keyset_args("before", query.get("before").iter())
-                .or_else(|| parse_keyset_args("after", query.get("after").iter()))
-                .transpose()?,
         })
-    }
-}
-
-impl<Pc, Tc, Pv, Tv, const MAX: i64> KeysetOf<Pc, Tc, Pv, Tv, MAX> {
-    fn limit(&self) -> i64 {
-        self.rhs.limit.value()
-    }
-
-    fn rhs(&self) -> Option<&KeysetArgs<Pv, Tv>> {
-        self.rhs.value.as_ref()
-    }
-}
-
-#[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
-impl<Src, Pc, Tc, Pv, Tv, const MAX: i64> Paginate<KeysetOf<Pc, Tc, Pv, Tv, MAX>> for Src
-where
-    //
-    // `Src` implements `QueryDsl` and `LimitDsl<i64>`.
-    //
-    Src: QueryDsl + LimitDsl,
-    //
-    // The output of `Src::limit` implements both `QueryDsl` and `BoxedDsl` for
-    // `DB`.
-    //
-    <Src as LimitDsl>::Output: QueryDsl + BoxedDsl<'static, Db>,
-    //
-    // The output of `QueryDsl::into_boxed` can be filtered by an `AfterKeyset`
-    // expression or a `BeforeKeyset` expression.
-    //
-    IntoBoxed<'static, <Src as LimitDsl>::Output, Db>: FilterDsl<
-            AfterKeyset<Pc, Tc, Pv, Tv>,
-            Output = IntoBoxed<'static, <Src as LimitDsl>::Output, Db>,
-        > + FilterDsl<
-            BeforeKeyset<Pc, Tc, Pv, Tv>,
-            Output = IntoBoxed<'static, <Src as LimitDsl>::Output, Db>,
-        >,
-    //
-    // The pivot column implements `Expression` with `ExpressionMethods` and
-    // when evaluated, it's `SqlType` is not null.
-    //
-    Pc: Expression + ExpressionMethods + Copy + Send,
-    <Pc as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
-    //
-    // The tiebreaker column implements `Expression` with `ExpressionMethods`
-    // and when evaluated, it's `SqlType` is not null.
-    //
-    Tc: Expression + ExpressionMethods + Copy + Send,
-    <Tc as Expression>::SqlType: sql_types::SqlType<IsNull = sql_types::is_nullable::NotNull>,
-    //
-    // The value expressions have the same SqlType as their respective columns
-    // and implement `Copy + Send`.
-    //
-    Pv: AsExpression<sql::SqlTypeOf<Pc>> + Copy + Send,
-    Tv: AsExpression<sql::SqlTypeOf<Tc>> + Copy + Send,
-    //
-    // The equality and comparison expressions on the pivot column and value
-    // evaluate to a `sql_types::Bool`.
-    //
-    sql::Eq<Pc, Pv>: Expression<SqlType = sql_types::Bool>,
-    sql::Gt<Pc, Pv>: Expression<SqlType = sql_types::Bool>,
-    sql::Lt<Pc, Pv>: Expression<SqlType = sql_types::Bool>,
-{
-    type Output = IntoBoxed<'static, <Src as LimitDsl>::Output, Db>;
-
-    fn page(self, keyset: KeysetOf<Pc, Tc, Pv, Tv, MAX>) -> Self::Output {
-        let query = LimitDsl::limit(self, keyset.limit()).into_boxed::<Db>();
-
-        if let Some(rhs) = keyset.rhs() {
-            let lhs = &keyset.lhs;
-            let (pv, tv) = &rhs.value;
-
-            if rhs.after {
-                query.filter(lhs.0.gt(*pv).or(lhs.0.eq(*pv).and(lhs.1.gt(*tv))))
-            } else {
-                query.filter(lhs.0.lt(*pv).or(lhs.0.eq(*pv).and(lhs.1.lt(*tv))))
-            }
-        } else {
-            query
-        }
     }
 }

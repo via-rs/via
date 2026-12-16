@@ -1,6 +1,6 @@
 use diesel::AppearsOnTable;
 use diesel::backend::Backend;
-use diesel::expression::{Expression, ValidGrouping};
+use diesel::expression::{Expression, MixedAggregates, ValidGrouping};
 use diesel::query_builder::{AstPass, QueryFragment, QueryId};
 use diesel::result::QueryResult;
 use diesel::sql_types::{Bool, SqlType};
@@ -20,28 +20,33 @@ impl<Lhs, Rhs> Expression for EqOpt<Lhs, Rhs>
 where
     Lhs: Expression,
     Lhs::SqlType: SqlType,
+    Rhs: Expression<SqlType = Lhs::SqlType>,
 {
     type SqlType = Bool;
-}
-
-impl<Lhs, Rhs, GB> ValidGrouping<GB> for EqOpt<Lhs, Rhs>
-where
-    Lhs: ValidGrouping<GB>,
-{
-    type IsAggregate = Lhs::IsAggregate;
 }
 
 impl<Lhs, Rhs, QS> AppearsOnTable<QS> for EqOpt<Lhs, Rhs>
 where
     Lhs: Expression + AppearsOnTable<QS>,
     Lhs::SqlType: SqlType,
+    Rhs: Expression<SqlType = Lhs::SqlType> + AppearsOnTable<QS>,
 {
+}
+
+impl<Lhs, Rhs, GB> ValidGrouping<GB> for EqOpt<Lhs, Rhs>
+where
+    Lhs: ValidGrouping<GB>,
+    Lhs::IsAggregate: MixedAggregates<Rhs::IsAggregate>,
+    Rhs: ValidGrouping<GB>,
+{
+    type IsAggregate = <Lhs::IsAggregate as MixedAggregates<Rhs::IsAggregate>>::Output;
 }
 
 impl<Lhs, Rhs, DB> QueryFragment<DB> for EqOpt<Lhs, Rhs>
 where
-    Lhs: QueryFragment<DB>,
-    Rhs: QueryFragment<DB>,
+    Lhs: Expression + QueryFragment<DB>,
+    Lhs::SqlType: SqlType,
+    Rhs: Expression<SqlType = Lhs::SqlType> + QueryFragment<DB>,
     DB: Backend,
 {
     fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, DB>) -> QueryResult<()> {

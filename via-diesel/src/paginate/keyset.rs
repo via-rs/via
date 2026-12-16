@@ -55,6 +55,7 @@ where
 }
 
 impl<Pivot, Tiebreaker> AfterKeyset<Pivot, Tiebreaker> {
+    #[allow(clippy::type_complexity)]
     pub fn bind<'a, Lhs0, Lhs1>(
         &'a self,
         lhs0: Lhs0,
@@ -111,6 +112,7 @@ impl<Pivot, Tiebreaker> Keyset for BeforeKeyset<Pivot, Tiebreaker> {
 }
 
 impl<Pivot, Tiebreaker> BeforeKeyset<Pivot, Tiebreaker> {
+    #[allow(clippy::type_complexity)]
     pub fn bind<'a, Lhs0, Lhs1>(
         &'a self,
         lhs0: Lhs0,

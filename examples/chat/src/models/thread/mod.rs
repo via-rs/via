@@ -6,12 +6,13 @@ pub use params::{ThreadCollectionContext, ThreadMemberContext, ThreadParams};
 use diesel::associations::HasTable;
 use diesel::helper_types::{AsSelect, InnerJoin, Select};
 use diesel::pg::Pg;
-use diesel::{prelude::*, sql_types};
+use diesel::prelude::*;
+use diesel::sql_types::{self, Nullable};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use via::ResultExt;
-use via_diesel::AsyncQueryDsl;
 use via_diesel::paginate::PER_PAGE;
+use via_diesel::{AsyncQueryDsl, ExpressionExt};
 
 use super::user::{User, UserPreview};
 use super::{Channel, Reaction, ReactionPreview};
@@ -120,13 +121,11 @@ impl Thread {
         context: &'a ThreadCollectionContext,
         new_thread: &'a PutThread,
     ) -> impl Future<Output = via::Result<ThreadWithUser>> + 'a {
-        use diesel::sql_types::{Nullable, Text, Uuid};
-
         diesel::sql_query("SELECT * FROM reply_to($1, $2, $3, $4)")
-            .bind::<Uuid, _>(context.channel_id())
-            .bind::<Nullable<Uuid>, _>(context.thread_id())
-            .bind::<Uuid, _>(context.user_id())
-            .bind::<Text, &str>(&new_thread.body)
+            .bind::<sql_types::Uuid, _>(context.channel_id())
+            .bind::<Nullable<sql_types::Uuid>, _>(context.thread_id())
+            .bind::<sql_types::Uuid, _>(context.user_id())
+            .bind::<sql_types::Text, &str>(&new_thread.body)
             .get_result_async(connection)
     }
 
@@ -135,21 +134,51 @@ impl Thread {
         context: &'a ThreadMemberContext,
         change_set: &'a PutThread,
     ) -> impl Future<Output = via::Result<UpdatedThread>> + 'a {
-        use diesel::sql_types::{Nullable, Text, Uuid};
-
-        let (own_id, parent_id) = match context.reply_id() {
-            // If context has a reply_id, use it as the primary key arg.
-            Some(id) => (id, Some(context.thread_id())),
-            // Otherwise, use thread_id.
-            None => (context.thread_id(), None),
-        };
+        // A borrow of the parsed :thread-id path parameter.
+        let thread_id = context.thread_id();
 
         diesel::sql_query("SELECT * FROM update_thread($1, $2, $3, $4, $5)")
-            .bind::<Uuid, _>(own_id)
-            .bind::<Uuid, _>(context.user_id())
-            .bind::<Nullable<Uuid>, _>(parent_id)
-            .bind::<Uuid, _>(context.channel_id())
-            .bind::<Text, &str>(&change_set.body)
+            // If we are in the context of the replies resource, use a borrow
+            // of the parsed :reply-id path parameter. Otherwise, use
+            // `thread_id`.
+            .bind::<sql_types::Uuid, _>(context.reply_id().unwrap_or(thread_id))
+            // The resource *must* belong to the current user.
+            .bind::<sql_types::Uuid, _>(context.user_id())
+            // If we are in the context of the replies resource, use
+            // `thread_id`. Otherwise SET thread_id = NULL.
+            .bind::<Nullable<sql_types::Uuid>, _>(context.reply_id().and(Some(thread_id)))
+            // The thread *must* belong to the channel with the
+            // id = :channel-id.
+            .bind::<sql_types::Uuid, _>(context.channel_id())
+            // Include the updated thread body from the change_set as a &str.
+            .bind::<sql_types::Text, &str>(&change_set.body)
+            .get_result_async(connection)
+    }
+
+    pub fn destroy<'a>(
+        connection: &'a mut Connection<'_>,
+        context: &'a ThreadMemberContext,
+    ) -> impl Future<Output = via::Result<(Id, Id)>> + 'a {
+        // A borrow of the parsed :thread-id path parameter.
+        let thread_id = context.thread_id();
+
+        diesel::delete(threads::table)
+            .filter(
+                threads::id
+                    // If we are in the context of the replies resource, use a
+                    // borrow of the parsed :reply-id path parameter.
+                    // Otherwise, use `thread_id`.
+                    .eq(context.reply_id().unwrap_or(thread_id))
+                    // The resource *must* belong to the current user.
+                    .and(threads::user_id.eq(context.user_id()))
+                    // If we are in the context of the replies resource, use
+                    // `thread_id`. Otherwise, require that thread_id IS NULL.
+                    .and(threads::thread_id.eq_opt(context.reply_id().and(Some(thread_id))))
+                    // The resource *must* belong to the channel with the
+                    // id = :channel-id.
+                    .and(threads::channel_id.eq(context.channel_id())),
+            )
+            .returning((threads::channel_id, threads::id))
             .get_result_async(connection)
     }
 }

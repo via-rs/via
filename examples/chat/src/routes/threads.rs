@@ -4,7 +4,8 @@ use diesel::{BoolExpressionMethods, BoxableExpression, ExpressionMethods, QueryD
 use http::StatusCode;
 use serde::Serialize;
 use via::{Error, Payload, Response, ResultExt};
-use via_diesel::paginate::{BeforeKeyset, KeysetAndLimit, LimitAndOffset, PER_PAGE};
+use via_diesel::paginate::keyset::{Before, BeforeOrAfter, KeysetAndLimit};
+use via_diesel::paginate::{LimitAndOffset, PER_PAGE};
 use via_diesel::{AsyncQueryDsl, ExpressionExt, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
@@ -20,7 +21,10 @@ async fn index(request: Request, _: Next) -> via::Result {
     let context = ThreadCollectionContext::try_from(&request)?;
 
     // Parse limit and keyset parameters from the URI query.
-    let keyset = request.query::<KeysetAndLimit<BeforeKeyset<Iso8601, Id>, PER_PAGE>>()?;
+    //
+    // Supporting both before and after params requires an allocation to
+    // dynamically-dispatch the filter expression.
+    let keyset = request.query::<KeysetAndLimit<BeforeOrAfter<Iso8601, Id>, PER_PAGE>>()?;
 
     // Load a page of threads.
     let mut feed = {
@@ -38,12 +42,12 @@ async fn index(request: Request, _: Next) -> via::Result {
             );
 
         // Load the page of threads.
-        let threads = match keyset.before() {
+        let threads = match keyset.values() {
             // Most recent.
             None => page.load_async(&mut connection).await?,
-            // If a before keyset was provided, apply it.
-            Some(before) => {
-                page.filter(before.bind(threads::created_at, threads::id))
+            // If a keyset was provided, apply it.
+            Some(values) => {
+                page.filter(values.bind(threads::created_at, threads::id))
                     .load_async(&mut connection)
                     .await?
             }

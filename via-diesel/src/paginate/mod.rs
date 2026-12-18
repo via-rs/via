@@ -1,7 +1,6 @@
-mod keyset;
-mod limit;
+pub mod keyset;
 
-pub use keyset::*;
+mod limit;
 
 use diesel::helper_types::Offset;
 use diesel::query_dsl::methods::{LimitDsl, OffsetDsl};

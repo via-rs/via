@@ -1,22 +1,18 @@
 via::resource!(app = Unicorn, only = [collection, show, destroy]);
 
-use diesel::{BoolExpressionMethods, ExpressionMethods, Identifiable, QueryDsl};
+use diesel::{BoolExpressionMethods, ExpressionMethods, QueryDsl};
 use http::StatusCode;
-use via::request::{PathParams, Payloadz};
-use via::{Payload, Response, ResultExt, deny};
-use via_diesel::paginate::{LimitAndOffset, LimitAndPage};
-use via_diesel::{AsyncQueryDsl, Paginate};
+use via::{Payload, Response};
+use via_diesel::{AsyncQueryDsl, LimitAndPage};
 use via_pubsub::{Dispatch, OurEvent};
 
 use super::chat::Relay;
 use crate::models::reaction::{
     NewReaction, ReactionCollectionContext, ReactionMemberContext, WithReactedToId,
 };
-use crate::models::thread::ThreadParams;
 use crate::models::{Reaction, ReactionWithUser};
-use crate::routes::channels::Subscriber;
-use crate::schema::{channels, reactions, threads};
-use crate::util::{Authenticator, Id, Session, hurry};
+use crate::schema::{reactions, threads};
+use crate::util::{Id, hurry};
 use crate::{Next, Request, Unicorn};
 
 /// List reactions to a thread or reply.

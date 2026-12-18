@@ -3,19 +3,16 @@ mod notification;
 pub(crate) use notification::{Notification, Relay};
 
 use serde::{Deserialize, Serialize};
-use std::ops::ControlFlow;
 use tokio::task::coop;
-use via::error::{Catch, Propagate};
+use via::error::Propagate;
 use via::ws::{self, Channel, Message, Request};
-use via::{Shared, deny};
 use via_pubsub::{Dispatch, OurEvent, PeerEvent, Publish, Receive, Scope};
 
-use crate::app::{Connection, Postgres, Unicorn};
-use crate::models::reaction::{NewReaction, Reaction, ReactionCollectionContext};
+use crate::app::Unicorn;
+use crate::models::reaction::{NewReaction, ReactionCollectionContext};
 use crate::models::subscription::SubscriptionKeys;
-use crate::models::thread::{PutThread, Thread, ThreadCollectionContext, ThreadParams};
-use crate::models::user::User;
-use crate::models::{ChannelSubscription, UserPreview, subscription};
+use crate::models::thread::{PutThread, ThreadCollectionContext, ThreadParams};
+use crate::models::{ChannelSubscription, Reaction, Thread};
 use crate::util::{Id, Session, hurry};
 
 #[derive(Deserialize)]

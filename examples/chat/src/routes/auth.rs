@@ -2,16 +2,14 @@
 
 use diesel::{ExpressionMethods, QueryDsl};
 use http::StatusCode;
-use std::ops::ControlFlow;
 use via::request::Payloadz;
-use via::{Error, Response, deny, err};
+use via::{Error, Response};
 use via_diesel::AsyncQueryDsl;
 use via_pubsub::{Dispatch, OurEvent};
 
-use crate::models::user::{User, by_id};
-use crate::schema::users;
+use crate::models::User;
 use crate::util::{Authenticator, Session, hurry};
-use crate::{Next, Request};
+use crate::{Next, Request, schema::users};
 
 /// Authenticates the user identified by the credentials in the request body.
 ///
@@ -102,13 +100,11 @@ pub async fn me(request: Request, _: Next) -> via::Result {
 
 #[cfg(test)]
 mod tests {
-    use http::{StatusCode, header::COOKIE};
+    use http::StatusCode;
     use via::{Request, test::Client};
-    use via_diesel::AsyncQueryDsl;
 
-    use crate::app::SESSION;
     use crate::models::user::{AuthParams, User};
-    use crate::util::{Authenticator, test};
+    use crate::util::test;
 
     #[tokio::test]
     async fn me() -> via::Result<()> {

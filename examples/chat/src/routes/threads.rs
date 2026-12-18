@@ -27,7 +27,12 @@ async fn index(request: Request, _: Next) -> via::Result {
     // Load a page of threads.
     let mut feed = {
         // Checkout a database connection.
-        let mut connection = request.app().database().get().await?;
+        //
+        // Allocate the checked out handle on the heap to reduce the size of
+        // the future returned by this action. This action is special due to
+        // the fact that more than one query is performed sequentially with
+        // the connection.
+        let mut connection = Box::new(request.app().database().get().await?);
 
         // The default query without a keyset filter.
         let page = ThreadWithUser::query()
@@ -41,10 +46,10 @@ async fn index(request: Request, _: Next) -> via::Result {
 
         // Load the page of threads. If a keyset was provided, apply it.
         let threads = match keyset.values() {
-            None => page.load_async(&mut connection).await?,
+            None => page.load_async(&mut *connection).await?,
             Some(values) => {
                 page.filter(values.bind(threads::created_at, threads::id))
-                    .load_async(&mut connection)
+                    .load_async(&mut *connection)
                     .await?
             }
         };
@@ -89,21 +94,18 @@ async fn show(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadMemberContext::try_from(&request)?;
 
-    // Request is no longer required once `ThreadMemberContext` is extracted
-    // and this route requires making more than one database query over the
-    // same connection. Preemptively free up stack space by taking app out
-    // of request.
-    let app = request.into_app();
+    // Find the thread or reply with the matching id.
+    let thread = {
+        // Checkout a database connection.
+        let mut connection = Box::new(request.app().database().get().await?);
 
-    // Prefer branching before checking out a database connection.
-    let thread = if let Some(reply_id) = context.reply_id() {
-        // Find an individual reply to a thread.
-        let mut connection = app.database().get().await?;
-        ThreadDetails::find_reply(&mut connection, &context, reply_id).await?
-    } else {
-        // Find an individual reply to a thread.
-        let mut connection = app.database().get().await?;
-        ThreadDetails::find_thread(&mut connection, &context).await?
+        if let Some(reply_id) = context.reply_id() {
+            // Find an individual reply to a thread.
+            ThreadDetails::find_reply(&mut connection, &context, reply_id).await?
+        } else {
+            // Find an individual reply to a thread.
+            ThreadDetails::find_thread(&mut connection, &context).await?
+        }
     };
 
     Response::build().data(&thread)

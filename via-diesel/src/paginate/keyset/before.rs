@@ -8,7 +8,7 @@ use via::request::query::QueryParam;
 
 use super::Keyset;
 
-pub(super) const PARAM: &'static str = "before";
+pub(super) const PARAM: &str = "before";
 
 pub struct Before<Lt, Or> {
     pub(super) lt: Lt,

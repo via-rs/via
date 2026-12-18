@@ -8,7 +8,7 @@ use via::request::query::QueryParam;
 
 use super::Keyset;
 
-pub(super) const PARAM: &'static str = "after";
+pub(super) const PARAM: &str = "after";
 
 pub struct After<Gt, Or> {
     gt: Gt,

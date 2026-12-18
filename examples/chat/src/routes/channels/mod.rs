@@ -2,25 +2,16 @@ pub mod users;
 
 via::resource!(app = Unicorn, guard = collection);
 
-use diesel::{BoolExpressionMethods, ExpressionMethods, Identifiable, QueryDsl};
+use diesel::{ExpressionMethods, QueryDsl};
 use http::StatusCode;
-use std::ops::ControlFlow;
-use tokio::task::coop;
-use via::request::params::PathParam;
 use via::{Payload, Response, ResultExt};
-use via_diesel::paginate::PER_PAGE;
 use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
 use via_pubsub::{Dispatch, OurEvent};
 
-use crate::models::subscription::{
-    self, AuthClaims, AuthorizedSubscription, ChannelSubscription, SubscriptionKeys,
-};
-use crate::models::thread::{self, ThreadDetails, ThreadWithUser};
-use crate::models::{Channel, ChannelWithThreads, Reaction};
-use crate::routes::chat::Notification;
-use crate::schema::{channels, subscriptions, threads};
+use crate::models::subscription::{self, AuthClaims, AuthorizedSubscription, SubscriptionKeys};
+use crate::models::{Channel, ChannelSubscription, ChannelWithThreads, Reaction, ThreadWithUser};
 use crate::util::{Id, ParamStore, Session, hurry};
-use crate::{Next, Request, Unicorn};
+use crate::{Next, Request, Unicorn, schema::channels};
 
 #[derive(Clone)]
 struct Protected(AuthorizedSubscription);

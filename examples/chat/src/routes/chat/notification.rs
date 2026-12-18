@@ -1,9 +1,8 @@
-use diesel::Identifiable;
 use serde::{Deserialize, Serialize};
 use via_pubsub::OurEvent;
 
-use crate::models::reaction::{ReactionMemberContext, ReactionWithUser};
-use crate::models::thread::{ThreadDelta, ThreadMemberContext, ThreadWithUser};
+use crate::models::reaction::ReactionWithUser;
+use crate::models::thread::{ThreadDelta, ThreadWithUser};
 use crate::util::Id;
 
 pub trait Relay: Sized {

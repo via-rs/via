@@ -12,18 +12,16 @@ via::resource!(
     guard = member,
 );
 
-use diesel::{ExpressionMethods, Identifiable, QueryDsl};
+use diesel::ExpressionMethods;
 use http::StatusCode;
 use via::request::Payloadz;
-use via::{Payload, Response, ResultExt, deny};
-use via_diesel::paginate::{LimitAndOffset, LimitAndPage};
-use via_diesel::{AsyncQueryDsl, Paginate};
+use via::{Payload, Response, ResultExt};
+use via_diesel::AsyncQueryDsl;
 use via_pubsub::{Dispatch, OurEvent};
 
-use crate::models::user::{self, User, by_id, by_username_asc};
-use crate::schema::users;
+use crate::models::User;
 use crate::util::{Authenticator, Id, Session, hurry};
-use crate::{Next, Request, Unicorn};
+use crate::{Next, Request, Unicorn, schema::users};
 
 /// Create a new user.
 async fn create(request: Request, _: Next) -> via::Result {

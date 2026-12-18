@@ -1,21 +1,14 @@
 via::resource!(app = Unicorn);
 
-use diesel::{BoolExpressionMethods, ExpressionMethods, Identifiable, QueryDsl};
 use http::StatusCode;
-use std::ops::ControlFlow;
-use tokio::task::coop;
 use via::{Payload, Response, ResultExt};
-use via_diesel::paginate::PER_PAGE;
-use via_diesel::{AsyncQueryDsl, LimitAndPage, Paginate};
+use via_diesel::LimitAndPage;
 use via_pubsub::{Dispatch, OurEvent};
 
 use super::Subscriber;
-use crate::models::subscription::{
-    AuthClaims, ChangeSet, ChannelSubscription, NewSubscription, SubscriptionKeys,
-};
-use crate::models::{Channel, Subscription, User};
-use crate::schema::{channels, subscriptions, users};
-use crate::util::{Id, Session, hurry};
+use crate::models::subscription::{AuthClaims, ChangeSet, ChannelSubscription, NewSubscription};
+use crate::models::{Channel, Subscription};
+use crate::util::{Id, hurry};
 use crate::{Next, Request, Unicorn};
 
 /// List the participants of the channel.

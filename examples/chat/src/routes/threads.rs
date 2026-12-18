@@ -1,19 +1,17 @@
 via::resource!(app = Unicorn);
 
-use diesel::{BoolExpressionMethods, BoxableExpression, ExpressionMethods, QueryDsl};
+use diesel::{BoolExpressionMethods, ExpressionMethods, QueryDsl};
 use http::StatusCode;
-use serde::Serialize;
-use via::{Error, Payload, Response, ResultExt};
-use via_diesel::paginate::keyset::{Before, BeforeOrAfter, KeysetAndLimit};
-use via_diesel::paginate::{LimitAndOffset, PER_PAGE};
-use via_diesel::{AsyncQueryDsl, ExpressionExt, Paginate};
+use via::{Payload, Response};
+use via_diesel::paginate::PER_PAGE;
+use via_diesel::paginate::keyset::{BeforeOrAfter, KeysetAndLimit};
+use via_diesel::{AsyncQueryDsl, ExpressionExt};
 use via_pubsub::{Dispatch, OurEvent};
 
-use super::channels::Subscriber;
 use super::chat::Relay;
 use crate::models::thread::{PutThread, ThreadCollectionContext, ThreadMemberContext, recent};
-use crate::models::{Reaction, Subscription, Thread, ThreadDetails, ThreadWithUser};
-use crate::util::{Id, Iso8601, Session, hurry};
+use crate::models::{Reaction, Thread, ThreadDetails, ThreadWithUser};
+use crate::util::{Id, Iso8601, hurry};
 use crate::{Next, Request, Unicorn, schema::threads};
 
 async fn index(request: Request, _: Next) -> via::Result {
@@ -41,11 +39,9 @@ async fn index(request: Request, _: Next) -> via::Result {
                     .and(threads::thread_id.eq_opt(context.thread_id())),
             );
 
-        // Load the page of threads.
+        // Load the page of threads. If a keyset was provided, apply it.
         let threads = match keyset.values() {
-            // Most recent.
             None => page.load_async(&mut connection).await?,
-            // If a keyset was provided, apply it.
             Some(values) => {
                 page.filter(values.bind(threads::created_at, threads::id))
                     .load_async(&mut connection)

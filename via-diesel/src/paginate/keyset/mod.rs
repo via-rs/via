@@ -73,33 +73,3 @@ where
         })
     }
 }
-
-// impl<T, const MAX: i64> TryFrom<&'_ QueryParamMap<'_>> for KeysetAndLimit<T, MAX>
-// where
-//     for<'a> T: Keyset + TryFrom<(&'a str, Option<&'a str>), Error = via::Error>,
-//     T::Pivot: FromStr,
-//     <T::Pivot as FromStr>::Err: Display,
-//     T::Tiebreaker: FromStr,
-//     <T::Tiebreaker as FromStr>::Err: Display,
-// {
-//     type Error = via::Error;
-//
-//     fn try_from(query: &QueryParamMap<'_>) -> Result<Self, Self::Error> {
-//         let mut iter = query.get(T::NAME).iter();
-//
-//         Ok(Self {
-//             keyset: iter
-//                 .next()
-//                 .map(|pivot| {
-//                     let tiebreaker = iter.next();
-//                     T::try_from((pivot, tiebreaker))
-//                 })
-//                 .transpose()?,
-//             limit: query
-//                 .get("limit")
-//                 .first()
-//                 .ok_and_then(str::parse)?
-//                 .unwrap_or_default(),
-//         })
-//     }
-// }

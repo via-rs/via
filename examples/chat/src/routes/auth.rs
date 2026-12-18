@@ -100,13 +100,11 @@ pub async fn me(request: Request, _: Next) -> via::Result {
 
 #[cfg(test)]
 mod tests {
-    use http::{StatusCode, header::COOKIE};
+    use http::StatusCode;
     use via::{Request, test::Client};
-    use via_diesel::AsyncQueryDsl;
 
-    use crate::app::SESSION;
     use crate::models::user::{AuthParams, User};
-    use crate::util::{Authenticator, test};
+    use crate::util::test;
 
     #[tokio::test]
     async fn me() -> via::Result<()> {

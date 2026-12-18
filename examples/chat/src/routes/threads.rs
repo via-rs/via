@@ -94,7 +94,7 @@ async fn show(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadMemberContext::try_from(&request)?;
 
-    // Prefer branching before checking out a database connection.
+    // Find the thread or reply with the matching id.
     let thread = {
         // Checkout a database connection.
         let mut connection = Box::new(request.app().database().get().await?);

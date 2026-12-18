@@ -6,11 +6,7 @@
 //! After an account is created, the response updates the session cookie to
 //! authenticate the new user.
 
-via::resource!(
-    app = Unicorn,
-    only = [create, update, destroy],
-    guard = member,
-);
+via::resource!(app = Unicorn, only = [create, update, destroy]);
 
 use diesel::ExpressionMethods;
 use http::StatusCode;

@@ -3,11 +3,11 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use via::guard::bytes::case_sensitive;
 use via::guard::{self, Predicate, method, on};
-use via::{Middleware, Response, err};
+use via::{Response, err};
 
 use super::Id;
 use crate::Request;
-use crate::app::{IdentityExtension, Unicorn};
+use crate::app::IdentityExtension;
 use crate::models::User;
 
 const TOKEN_LEN: usize = 25;
@@ -32,20 +32,6 @@ pub trait Session {
     fn me(&self) -> Result<Id, Unauthorized>;
 }
 
-pub fn authenticate<T>(middleware: T) -> impl Middleware<Unicorn> + 'static
-where
-    T: Middleware<Unicorn> + 'static,
-{
-    guard::flat_map(auth_required(), middleware)
-}
-
-pub fn auth_required() -> impl for<'a> Predicate<Request, Error<'a> = &'a Unauthorized> {
-    guard::ok_or(
-        on(guard::not(Identity::is_expired), IdentityExtension),
-        Unauthorized,
-    )
-}
-
 pub fn needs_verified() -> impl for<'a> Predicate<Request, Error<'a> = ()> {
     (
         // The request target is not /api/auth.
@@ -55,6 +41,17 @@ pub fn needs_verified() -> impl for<'a> Predicate<Request, Error<'a> = ()> {
             method::is_mutation(),
             guard::bool(on(Identity::is_expired, IdentityExtension).opt()),
         )),
+    )
+}
+
+/// True if there is a session associated with the request.
+///
+/// The session may or may not be stale. This predicate only requires that the
+/// session exist.
+pub fn is_authenticated() -> impl for<'a> Predicate<Request, Error<'a> = &'a Unauthorized> {
+    guard::ok_or(
+        guard::bool(|request: &Request| request.me().is_ok()),
+        Unauthorized,
     )
 }
 

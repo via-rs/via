@@ -1,6 +1,6 @@
 pub mod users;
 
-via::resource!(app = Unicorn, guard = collection);
+via::resource!(app = Unicorn);
 
 use diesel::{ExpressionMethods, QueryDsl};
 use http::StatusCode;

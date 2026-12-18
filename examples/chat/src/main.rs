@@ -28,10 +28,7 @@ use via::{Router, Server, cookies, rescue};
 use app::{SESSION, Unicorn};
 use routes::auth::{login, logout, me};
 use routes::{channels, reactions, threads, users};
-use util::session::{self, auth_required, authenticate};
-
-#[cfg(any(feature = "tokio-tungstenite", feature = "tokio-websockets"))]
-use crate::app::MAX_EVENT_SIZE;
+use util::session;
 
 const COHORT_SIZE: usize = 512;
 const MAX_CONNECTIONS: usize = 8192;
@@ -100,24 +97,25 @@ fn routes(home: via::Route<Unicorn>) {
     #[cfg(any(feature = "tokio-tungstenite", feature = "tokio-websockets"))]
     path.route(
         "/chat",
-        via::get(authenticate(
-            via::ws(routes::chat).max_message_size(Some(MAX_EVENT_SIZE)),
-        )),
+        // A session must be associated with the request.
+        guard::flat_map(
+            session::is_authenticated(),
+            via::get(via::ws(routes::chat).max_message_size(Some(app::MAX_EVENT_SIZE))),
+        ),
     );
 
     // The /api/channels resource.
-    path.route("/channels", channels::collection(auth_required))
+    path.route("/channels", channels::collection())
         .push("/:channel-id")
         .map(|mut channel| {
             // Resources nested within a channel pay the cost of an additional
-            // middleware "hop" in exchange for combining the `auth_required`
-            // predicate with authorization middleware that applies to every
-            // descendant.
+            // middleware "hop" in exchange for applying the authorization
+            // middleware once to every descendant.
             //
             // Any request made to a route within the /api/channels/:channel-id
             // must come from an authenticated user with the minimum set of
             // permissions required to perform the requested action.
-            channel.middleware(authenticate(channels::authorization));
+            channel.middleware(channels::authorization);
 
             // This includes the actions in the channels "member" scope.
             let mut path = channel.assign(channels::member());
@@ -148,5 +146,5 @@ fn routes(home: via::Route<Unicorn>) {
 
     // The /api/users resource.
     path.route("/users", users::collection())
-        .route("/:user-id", users::member(auth_required));
+        .route("/:user-id", users::member());
 }

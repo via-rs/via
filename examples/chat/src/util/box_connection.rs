@@ -1,4 +1,6 @@
-use std::{mem, ptr};
+use std::alloc::{Layout, dealloc};
+use std::marker::PhantomData;
+use std::ptr;
 
 use crate::app::Connection;
 
@@ -37,56 +39,76 @@ use crate::app::Connection;
 /// }
 /// ```
 pub struct BoxConnection<'a> {
-    ptr: *mut Connection<'a>,
+    connection: NullOnDrop<Connection<'a>>,
 }
 
-// Safety:
-//
-// `BoxConnection` can safely implement `Send` when `Connection` is `Send`. It
-// fully owns its allocation and the aliasing rules of mutable references in
-// Rust are upheld by the public API of `BoxConnection`.
-//
-// The only way that you can obtain a mutable borrow to the pointee is through
-// `BoxConnection::get_mut`.
-unsafe impl<'a> Send for BoxConnection<'a> where Connection<'a>: Send {}
+/// A wrapper around a `*mut T` that originates from a `Box<T>` that nulls
+/// itself on `Drop`.
+struct NullOnDrop<T> {
+    ptr: *mut T,
+    _ty: PhantomData<T>,
+}
 
 impl<'a> BoxConnection<'a> {
     /// Box the provided connection.
     pub fn new(connection: Connection<'a>) -> Self {
         Self {
-            ptr: Box::into_raw(Box::new(connection)),
+            connection: NullOnDrop::new(connection),
         }
     }
 
     /// Returns a mutable reference to the checked out database connection.
     pub fn get_mut(&mut self) -> &mut Connection<'a> {
+        self.connection.get_mut()
+    }
+}
+
+// Safety:
+//
+// `NullOnDrop` can safely implement `Send` when its pointee is `Send + Sized`.
+// It fully owns its allocation and the aliasing rules of mutable references in
+// Rust are upheld by the public accessors. Guaranteeing that no more than one
+// mutable borrow of the pointee can exist at once.
+unsafe impl<T: Send + Sized> Send for NullOnDrop<T> {}
+
+impl<T> NullOnDrop<T> {
+    fn new(pointee: T) -> Self {
+        Self {
+            ptr: Box::into_raw(Box::new(pointee)),
+            _ty: PhantomData,
+        }
+    }
+
+    fn get_mut(&mut self) -> &mut T {
         // Safety:
         //
         // `self.ptr` is initialized by `Box::into_raw` and is never exposed or
         // modified outside this type.
         //
-        // The exclusive borrow of `self` guarantees that the allocation
-        // remains alive and that no other mutable reference to the connection
-        // can exist.
+        // The mutable borrow of self guarantees that the allocation remains
+        // live and that no other mutable reference to the pointee can exist.
         unsafe { &mut *self.ptr }
     }
 }
 
-impl Drop for BoxConnection<'_> {
+impl<T> Drop for NullOnDrop<T> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            // Defensively poison `self.ptr` by replacing it with null.
-            let ptr = mem::replace(&mut self.ptr, ptr::null_mut());
-
             // Safety:
             //
             // `self.ptr` originates from `Box::into_raw` and ownership has not
-            // been transferred or otherwise relinquished. Reconstructing the
-            // box therefore restores its original ownership.
+            // been transferred or otherwise relinquished.
             //
-            // Simplifying the drop implementation without introducing an
-            // `Option`.
-            unsafe { drop(Box::from_raw(ptr)) }
+            // We know that double free is impossible due to the null check
+            // that immediately preceeds this safety comment and the null
+            // poisoning that occurs immediately after the following unsafe
+            // block.
+            unsafe {
+                ptr::drop_in_place(self.ptr);
+                dealloc(self.ptr as *mut u8, Layout::new::<T>());
+            }
+
+            self.ptr = ptr::null_mut();
         }
     }
 }

@@ -3,10 +3,10 @@ use diesel::pg::{Pg, PgValue};
 use diesel::serialize::{self, Output, ToSql};
 use diesel::{AsExpression, sql_types};
 use serde::de::{Deserializer, Error as DeError};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::ser::{Error as SerError, Serializer};
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
-use std::ops::Deref;
 use std::str::FromStr;
 
 #[derive(Debug)]
@@ -45,14 +45,9 @@ impl FromStr for Emoji {
     }
 }
 
-impl Deref for Emoji {
-    type Target = str;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        let slice = &self.buf[..self.len];
-        // Safety: The bytes in self are guarenteed to be UTF-8.
-        unsafe { str::from_utf8_unchecked(slice) }
+impl AsRef<[u8]> for Emoji {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf[..self.len]
     }
 }
 
@@ -74,12 +69,16 @@ impl FromSql<sql_types::VarChar, Pg> for Emoji {
 
 impl Serialize for Emoji {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self)
+        str::from_utf8(self.as_ref()).map_or_else(
+            |error| Err(S::Error::custom(error)),
+            |emoji| serializer.serialize_str(emoji),
+        )
     }
 }
 
 impl ToSql<sql_types::VarChar, Pg> for Emoji {
     fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
-        <str as ToSql<sql_types::VarChar, Pg>>::to_sql(self, out)
+        let emoji = str::from_utf8(self.as_ref())?;
+        <str as ToSql<sql_types::VarChar, Pg>>::to_sql(emoji, out)
     }
 }

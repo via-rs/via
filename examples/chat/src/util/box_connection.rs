@@ -66,6 +66,7 @@ impl<'a> BoxConnection<'a> {
 // Safety:
 //
 // `NullOnDrop` can safely implement `Send` when its pointee is `Send + Sized`.
+//
 // It fully owns its allocation and the aliasing rules of mutable references in
 // Rust are upheld by the public accessors. Guaranteeing that no more than one
 // mutable borrow of the pointee can exist at once.

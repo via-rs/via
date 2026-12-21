@@ -11,7 +11,7 @@ use via_pubsub::{Dispatch, OurEvent};
 use super::chat::Relay;
 use crate::models::thread::{PutThread, ThreadCollectionContext, ThreadMemberContext, recent};
 use crate::models::{Reaction, Thread, ThreadDetails, ThreadWithUser};
-use crate::util::{Id, Iso8601, hurry};
+use crate::util::{BoxConnection, Id, Iso8601, hurry};
 use crate::{Next, Request, Unicorn, schema::threads};
 
 async fn index(request: Request, _: Next) -> via::Result {
@@ -27,7 +27,13 @@ async fn index(request: Request, _: Next) -> via::Result {
     // Load a page of threads.
     let mut feed = {
         // Checkout a database connection.
-        let mut connection = request.app().database().get().await?;
+        //
+        // Box the checked out connection to reduce the size of the future
+        // returned by this action.
+        //
+        // This action is special due to the fact that more than one query is
+        // performed sequentially with the connection.
+        let mut connection = BoxConnection::new(request.app().database().get().await?);
 
         // The default query without a keyset filter.
         let page = ThreadWithUser::query()
@@ -40,17 +46,22 @@ async fn index(request: Request, _: Next) -> via::Result {
             );
 
         // Load the page of threads. If a keyset was provided, apply it.
-        let threads = match keyset.values() {
-            None => page.load_async(&mut connection).await?,
-            Some(values) => {
-                page.filter(values.bind(threads::created_at, threads::id))
-                    .load_async(&mut connection)
-                    .await?
+        let threads = {
+            // Reborrow the boxed connection between queries.
+            let connection = connection.get_mut();
+
+            match keyset.values() {
+                None => page.load_async(connection).await?,
+                Some(values) => {
+                    page.filter(values.bind(threads::created_at, threads::id))
+                        .load_async(connection)
+                        .await?
+                }
             }
         };
 
         // Side load the reactions to the threads in `threads`.
-        Reaction::to_threads(&mut connection, threads).await?
+        Reaction::to_threads(connection.get_mut(), threads).await?
     };
 
     feed.reverse(); // Presented as append-only.
@@ -89,21 +100,21 @@ async fn show(request: Request, _: Next) -> via::Result {
     // Extract contextual arguments from the request.
     let context = ThreadMemberContext::try_from(&request)?;
 
-    // Request is no longer required once `ThreadMemberContext` is extracted
-    // and this route requires making more than one database query over the
-    // same connection. Preemptively free up stack space by taking app out
-    // of request.
-    let app = request.into_app();
+    // Find the thread or reply with the matching id.
+    let thread = {
+        // Checkout a database connection.
+        let mut connection = BoxConnection::new(request.app().database().get().await?);
 
-    // Prefer branching before checking out a database connection.
-    let thread = if let Some(reply_id) = context.reply_id() {
-        // Find an individual reply to a thread.
-        let mut connection = app.database().get().await?;
-        ThreadDetails::find_reply(&mut connection, &context, reply_id).await?
-    } else {
-        // Find an individual reply to a thread.
-        let mut connection = app.database().get().await?;
-        ThreadDetails::find_thread(&mut connection, &context).await?
+        // Get a mutable borrow of the connection.
+        let connection = connection.get_mut();
+
+        if let Some(reply_id) = context.reply_id() {
+            // Find an individual reply to a thread.
+            ThreadDetails::find_reply(connection, &context, reply_id).await?
+        } else {
+            // Find an individual reply to a thread.
+            ThreadDetails::find_thread(connection, &context).await?
+        }
     };
 
     Response::build().data(&thread)

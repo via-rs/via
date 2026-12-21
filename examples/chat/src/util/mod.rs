@@ -1,10 +1,13 @@
 pub mod session;
 
+mod box_connection;
 mod hurry;
 mod id;
 mod timestamp;
 
 pub(crate) use hurry::hurry;
+
+pub use box_connection::BoxConnection;
 pub use id::{Id, ParamStore};
 pub use session::{Authenticator, Session};
 pub use timestamp::Iso8601;

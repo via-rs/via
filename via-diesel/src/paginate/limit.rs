@@ -10,7 +10,7 @@ const MIN: i64 = 2;
 
 pub const DEFAULT_MAX_LIMIT: i64 = 50;
 
-#[derive(AsExpression, Debug)]
+#[derive(AsExpression, Clone, Debug)]
 #[diesel(sql_type = sql_types::BigInt)]
 pub struct Limit<const MAX: i64 = DEFAULT_MAX_LIMIT> {
     value: i64,

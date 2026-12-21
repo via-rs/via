@@ -12,10 +12,12 @@ use super::Keyset;
 use super::after::{self, After};
 use super::before::{self, Before};
 
+#[derive(Clone)]
 pub struct BeforeOrAfter<Rhs0, Rhs1> {
     value: Occurring<Rhs0, Rhs1>,
 }
 
+#[derive(Clone)]
 enum Occurring<Rhs0, Rhs1> {
     After(After<Rhs0, Rhs1>),
     Before(Before<Rhs0, Rhs1>),

@@ -16,6 +16,7 @@ trait Keyset<Param>: Sized {
         I: IntoIterator<Item = Param>;
 }
 
+#[derive(Clone)]
 pub struct KeysetAndLimit<T, const MAX: i64> {
     keyset: Option<T>,
     limit: Limit<MAX>,

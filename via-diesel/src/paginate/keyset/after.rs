@@ -10,6 +10,7 @@ use super::Keyset;
 
 pub(super) const PARAM: &str = "after";
 
+#[derive(Clone)]
 pub struct After<Gt, Or> {
     gt: Gt,
     or: Or,

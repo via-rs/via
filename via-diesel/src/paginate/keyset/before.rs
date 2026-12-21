@@ -10,6 +10,7 @@ use super::Keyset;
 
 pub(super) const PARAM: &str = "before";
 
+#[derive(Clone)]
 pub struct Before<Lt, Or> {
     pub(super) lt: Lt,
     pub(super) or: Or,

@@ -16,13 +16,13 @@ pub trait Paginate<T> {
     fn page(self, cursor: T) -> Self::Output;
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LimitAndPage<const MAX: i64 = DEFAULT_MAX_LIMIT> {
     limit: Limit<MAX>,
     page: i64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LimitAndOffset<const MAX: i64 = DEFAULT_MAX_LIMIT> {
     limit: Limit<MAX>,
     offset: i64,

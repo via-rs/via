@@ -239,6 +239,15 @@ impl<'a> QueryParamValue<'a> {
         self.text
     }
 
+    /// Maps an optional query param value by applying `op` when `Some`.
+    #[inline]
+    pub fn map<T, F>(self, op: F) -> Option<T>
+    where
+        F: FnOnce(&'a str) -> T,
+    {
+        self.text.map(op)
+    }
+
     /// Applies a fallible operation to the parameter value, if one exists.
     ///
     /// Returns `Ok(None)` when the parameter has no value. Otherwise,
@@ -251,9 +260,7 @@ impl<'a> QueryParamValue<'a> {
         F: FnOnce(&str) -> Result<T, E>,
         Error: From<E>,
     {
-        self.ok()
-            .map(|value| op(value).or_bad_request())
-            .transpose()
+        self.map(|value| op(value).or_bad_request()).transpose()
     }
 
     /// Parses the parameter value using [`str::parse`].

@@ -240,15 +240,7 @@ where
     ///
     /// Panics if `len` is >= to the maximum number of connections.
     pub fn reserve_file_descriptors(mut self, len: usize) -> Self {
-        let max_connections = self.config.max_connections();
-
-        assert!(
-            len < max_connections,
-            "reserved fd len must be < max_connections ({})",
-            max_connections,
-        );
-
-        self.config.set_max_connections(max_connections - len);
+        self.config.set_max_connections(len);
         self
     }
 

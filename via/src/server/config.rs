@@ -156,7 +156,7 @@ impl ServerConfig {
 
     pub(super) fn set_tls_handshake_timeout(&mut self, tls_handshake_timeout: Duration) {
         assert!(
-            tls_handshake_timeout.is_zero(),
+            !tls_handshake_timeout.is_zero(),
             "tls_handshake_timeout must be > 0"
         );
 

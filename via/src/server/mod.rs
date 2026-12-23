@@ -53,6 +53,8 @@ type IoStream = io::IoWithPermit<tls::RustlsStream>;
 #[cfg(not(any(feature = "native-tls", feature = "rustls-23")))]
 type IoStream = io::IoWithPermit<tcp::TcpStream>;
 
+const RUNTIME_FD_BUDGET: usize = 10;
+
 /// Serve an app over HTTP.
 ///
 pub struct Server<App> {
@@ -224,7 +226,15 @@ where
     ///
     /// **Default:** `1024`
     pub fn max_connections(mut self, max_connections: usize) -> Self {
-        self.config.set_max_connections(max_connections);
+        assert!(
+            max_connections > RUNTIME_FD_BUDGET,
+            "max_connections must be > {}",
+            RUNTIME_FD_BUDGET,
+        );
+
+        self.config
+            .set_max_connections(max_connections - RUNTIME_FD_BUDGET);
+
         self
     }
 
@@ -240,7 +250,15 @@ where
     ///
     /// Panics if `len` is >= to the maximum number of connections.
     pub fn reserve_file_descriptors(mut self, len: usize) -> Self {
-        self.config.set_max_connections(len);
+        let max_connections = self.config.max_connections();
+
+        assert!(
+            len < max_connections,
+            "reserved fd len must be < max_connections ({})",
+            max_connections,
+        );
+
+        self.config.set_max_connections(max_connections - len);
         self
     }
 

@@ -1,6 +1,8 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use super::RUNTIME_FD_BUDGET;
+
 pub(crate) const DEFAULT_MAX_REQUEST_SIZE: usize = 104_857_600; // 100 MB
 
 const DEFAULT_MAX_BUF_SIZE: usize = 16384; // 16 KB
@@ -14,8 +16,6 @@ const DEFAULT_HTTP2_MAX_SEND_BUF_SIZE: usize = 65536; // 64 KB
 
 const MAX_NUM_COHORTS: usize = 128;
 const MAX_CONNECTIONS: usize = u16::MAX as usize;
-
-const RUNTIME_FD_BUDGET: usize = 10;
 
 pub(super) const MAX_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -94,13 +94,7 @@ impl ServerConfig {
     }
 
     pub(super) fn set_max_connections(&mut self, max_connections: usize) {
-        assert!(
-            max_connections > RUNTIME_FD_BUDGET,
-            "max_connections must be > {}",
-            RUNTIME_FD_BUDGET,
-        );
-
-        self.max_connections = max_connections - RUNTIME_FD_BUDGET;
+        self.max_connections = max_connections;
     }
 
     pub(super) fn max_request_size(&self) -> usize {

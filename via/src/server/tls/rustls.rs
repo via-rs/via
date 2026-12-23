@@ -43,7 +43,7 @@ impl Acceptor for RustlsAcceptor {
         Box::pin(async move {
             match timeout(duration, future).await {
                 Ok(Ok(stream)) => Ok(IoWithPermit::new(RustlsStream::new(stream), permit)),
-                Ok(Err(error)) => Err(io::Error::other(error)),
+                Ok(Err(error)) => Err(error),
                 Err(_) => Err(ErrorKind::TimedOut.into()),
             }
         })

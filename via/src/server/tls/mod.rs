@@ -28,17 +28,10 @@ use super::io::IoWithPermit;
 pub(crate) struct Alpn(Version);
 
 pub(crate) trait Acceptor {
+    type Future: Future<Output = io::Result<IoWithPermit<Self::Stream>>> + Send + 'static;
     type Stream: AsyncRead + AsyncWrite + NegotiateAlpn;
 
-    #[cfg_attr(
-        not(any(feature = "native-tls", feature = "rustls-23")),
-        allow(dead_code)
-    )]
-    fn accept(
-        &self,
-        stream: TcpStream,
-        permit: OwnedSemaphorePermit,
-    ) -> impl Future<Output = io::Result<IoWithPermit<Self::Stream>>> + Send + 'static;
+    fn accept(&self, stream: TcpStream, permit: OwnedSemaphorePermit) -> Self::Future;
 }
 
 pub(crate) trait NegotiateAlpn {

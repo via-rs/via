@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::OwnedSemaphorePermit;
 
+use crate::BoxFuture;
 use crate::server::io::IoWithPermit;
 use crate::server::tls::{Acceptor, Alpn, NegotiateAlpn};
 
@@ -23,15 +24,14 @@ impl TcpAcceptor {
 }
 
 impl Acceptor for TcpAcceptor {
+    type Future = BoxFuture<io::Result<IoWithPermit<TcpStream>>>;
     type Stream = TcpStream;
 
-    #[allow(clippy::manual_async_fn)]
-    fn accept(
-        &self,
-        stream: tokio::net::TcpStream,
-        permit: OwnedSemaphorePermit,
-    ) -> impl Future<Output = io::Result<IoWithPermit<Self::Stream>>> + Send + 'static {
-        async move { Ok(IoWithPermit::new(TcpStream::new(stream), permit)) }
+    fn accept(&self, stream: tokio::net::TcpStream, permit: OwnedSemaphorePermit) -> Self::Future {
+        Box::pin(async move {
+            let stream = TcpStream::new(stream);
+            Ok(IoWithPermit::new(stream, permit))
+        })
     }
 }
 

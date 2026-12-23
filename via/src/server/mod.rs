@@ -3,26 +3,40 @@
 
 mod accept;
 mod cancel;
+mod config;
 mod io;
 mod js;
 mod service;
 mod tcp;
 mod tls;
 
+#[cfg(feature = "test-util")]
+pub(crate) use config::DEFAULT_MAX_REQUEST_SIZE;
+
 pub(crate) use service::ServiceAdapter;
 pub use service::{Supervisor, Upgraded, upgrade};
 
-use std::num::NonZeroUsize;
-use std::process::ExitCode;
+use delegate::delegate;
+use hyper::service::Service;
+use std::sync::Arc;
 use std::time::Duration;
+use std::{convert::Infallible, process::ExitCode};
 use tokio::net::{TcpListener, ToSocketAddrs};
+
+#[cfg(feature = "test-util")]
+use hyper::body::Incoming;
 
 use crate::app::Via;
 use crate::error::Error;
+use crate::response::ResponseBody;
 use crate::router::Router;
-use crate::server::tcp::TcpAcceptor;
-
 use accept::accept;
+use config::ServerConfig;
+use service::{FutureResponse, ServiceRequest};
+use tcp::TcpAcceptor;
+
+#[cfg(feature = "test-util")]
+use crate::test::TestBody;
 
 #[cfg(feature = "native-tls")]
 use tls::NativeTlsAcceptor;
@@ -39,21 +53,6 @@ type IoStream = io::IoWithPermit<tls::RustlsStream>;
 #[cfg(not(any(feature = "native-tls", feature = "rustls-23")))]
 type IoStream = io::IoWithPermit<tcp::TcpStream>;
 
-pub(crate) const DEFAULT_MAX_REQUEST_SIZE: usize = 104_857_600; // 100 MB
-
-const DEFAULT_MAX_BUF_SIZE: usize = 16384; // 16 KB
-
-const DEFAULT_MAX_CONNECTIONS: usize = 1024;
-const DEFAULT_COHORT_SIZE: CohortSize = CohortSize::new(512);
-const DEFAULT_NUM_COHORTS: usize = DEFAULT_MAX_CONNECTIONS.div_ceil(DEFAULT_COHORT_SIZE.get());
-
-const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_HTTP2_MAX_SEND_BUF_SIZE: usize = 65536; // 64 KB
-
-const MAX_NUM_COHORTS: usize = 128;
-const MAX_CONNECTIONS: usize = u16::MAX as usize;
-const MAX_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-
 const RUNTIME_FD_BUDGET: usize = 10;
 
 /// Serve an app over HTTP.
@@ -63,24 +62,84 @@ pub struct Server<App> {
     config: ServerConfig,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct CohortSize {
-    value: NonZeroUsize,
+pub(super) struct ServeConnection<Acceptor, App> {
+    inner: Arc<ServeConnectionImpl<Acceptor, App>>,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ServerConfig {
-    keep_alive: bool,
-    cohort_size: CohortSize,
-    max_buf_size: usize,
-    max_num_cohorts: usize,
-    max_connections: usize,
-    max_request_size: usize,
-    shutdown_timeout: Duration,
-    http1_header_read_timeout: Duration,
-    http2_max_concurrent_streams: Option<u32>,
-    http2_max_send_buf_size: usize,
-    tls_handshake_timeout: Duration,
+struct ServeConnectionImpl<Acceptor, App> {
+    acceptor: Acceptor,
+    service: ServiceAdapter<App>,
+    config: ServerConfig,
+}
+
+impl<Acceptor, App> ServeConnection<Acceptor, App> {
+    fn new(acceptor: Acceptor, config: ServerConfig, app: Via<App>) -> Result<Self, Error> {
+        let service = ServiceAdapter::new(config.max_request_size(), app)?;
+
+        Ok(Self {
+            inner: Arc::new(ServeConnectionImpl {
+                acceptor,
+                service,
+                config,
+            }),
+        })
+    }
+
+    delegate! {
+        to self.inner() {
+            fn acceptor(&self) -> &Acceptor;
+            fn config(&self) -> &ServerConfig;
+            fn service(&self) -> &ServiceAdapter<App>;
+        }
+    }
+
+    fn inner(&self) -> &ServeConnectionImpl<Acceptor, App> {
+        &self.inner
+    }
+}
+
+impl<Acceptor, App> Clone for ServeConnection<Acceptor, App> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+#[cfg(feature = "test-util")]
+impl<Acceptor, App> Service<http::Request<Incoming>> for ServeConnection<Acceptor, App> {
+    type Error = Infallible;
+    type Future = FutureResponse;
+    type Response = http::Response<ResponseBody>;
+
+    fn call(&self, request: http::Request<Incoming>) -> Self::Future {
+        self.service().call(request.map(TestBody::new))
+    }
+}
+
+impl<Acceptor, App> Service<ServiceRequest> for ServeConnection<Acceptor, App> {
+    type Error = Infallible;
+    type Future = FutureResponse;
+    type Response = http::Response<ResponseBody>;
+
+    #[inline(never)]
+    fn call(&self, request: ServiceRequest) -> Self::Future {
+        self.service().call(request)
+    }
+}
+
+impl<Acceptor, App> ServeConnectionImpl<Acceptor, App> {
+    fn acceptor(&self) -> &Acceptor {
+        &self.acceptor
+    }
+
+    fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    fn service(&self) -> &ServiceAdapter<App> {
+        &self.service
+    }
 }
 
 impl<App> Server<App>
@@ -106,7 +165,7 @@ where
     ///
     /// **Default:** `true`
     pub fn keep_alive(mut self, keep_alive: bool) -> Self {
-        self.config.keep_alive = keep_alive;
+        self.config.set_keep_alive(keep_alive);
         self
     }
 
@@ -122,7 +181,7 @@ where
     ///
     /// **Default:** `512`
     pub fn cohort_size(mut self, cohort_size: usize) -> Self {
-        self.config.cohort_size = CohortSize::new(cohort_size);
+        self.config.set_cohort_size(cohort_size);
         self
     }
 
@@ -135,7 +194,7 @@ where
     ///
     /// **Default:** `16 KB`
     pub fn max_buf_size(mut self, max_buf_size: usize) -> Self {
-        self.config.max_buf_size = max_buf_size;
+        self.config.set_max_buf_size(max_buf_size);
         self
     }
 
@@ -153,7 +212,7 @@ where
     ///
     /// **Default:** `15`
     pub fn max_num_cohorts(mut self, max_num_cohorts: usize) -> Self {
-        self.config.max_num_cohorts = max_num_cohorts;
+        self.config.set_max_num_cohorts(max_num_cohorts);
         self
     }
 
@@ -173,7 +232,9 @@ where
             RUNTIME_FD_BUDGET,
         );
 
-        self.config.max_connections = max_connections - RUNTIME_FD_BUDGET;
+        self.config
+            .set_max_connections(max_connections - RUNTIME_FD_BUDGET);
+
         self
     }
 
@@ -189,13 +250,15 @@ where
     ///
     /// Panics if `len` is >= to the maximum number of connections.
     pub fn reserve_file_descriptors(mut self, len: usize) -> Self {
+        let max_connections = self.config.max_connections();
+
         assert!(
-            len < self.config.max_connections,
+            len < max_connections,
             "reserved fd len must be < max_connections ({})",
-            self.config.max_connections,
+            max_connections,
         );
 
-        self.config.max_connections -= len;
+        self.config.set_max_connections(max_connections - len);
         self
     }
 
@@ -203,7 +266,7 @@ where
     ///
     /// **Default:** `100 MB`
     pub fn max_request_size(mut self, max_request_size: usize) -> Self {
-        self.config.max_request_size = max_request_size;
+        self.config.set_max_request_size(max_request_size);
         self
     }
 
@@ -213,10 +276,7 @@ where
     /// **Default:** `10s`
     /// **Max:** `30s`
     pub fn shutdown_timeout(mut self, duration: Duration) -> Self {
-        self.config.shutdown_timeout = (duration <= Duration::from_secs(30))
-            .then_some(duration)
-            .expect("\"shutdown_timeout\" exceeds maximum value of 30 seconds.");
-
+        self.config.set_shutdown_timeout(duration);
         self
     }
 
@@ -226,10 +286,7 @@ where
     /// **Default:** `10s`
     /// **Max:** `30s`
     pub fn http1_header_read_timeout(mut self, duration: Duration) -> Self {
-        self.config.http1_header_read_timeout = (duration <= Duration::from_secs(30))
-            .then_some(duration)
-            .expect("\"http1_header_read_timeout\" exceeds maximum value of 30 seconds.");
-
+        self.config.set_http1_header_read_timeout(duration);
         self
     }
 
@@ -272,11 +329,11 @@ where
     /// process supervisor of an individual node and the replacement and
     /// decommissioning logic of the cluster.
     pub async fn listen(self, addr: impl ToSocketAddrs) -> Result<ExitCode, Error> {
-        let service = ServiceAdapter::new(self.config.max_request_size, self.app)?;
-        let acceptor = TcpAcceptor::new(self.config.tls_handshake_timeout);
+        let acceptor = TcpAcceptor::new(self.config.tls_handshake_timeout());
+        let server = ServeConnection::new(acceptor, self.config, self.app)?;
         let listener = TcpListener::bind(addr).await?;
 
-        Ok(accept(acceptor, listener, service, Box::new(self.config)).await)
+        Ok(accept(listener, server).await)
     }
 
     /// Listens for incoming HTTPS connections using `native-tls` for TLS
@@ -304,14 +361,16 @@ where
         identity: native_tls::Identity,
         alpn_protocols: &[impl AsRef<str>],
     ) -> Result<ExitCode, Error> {
-        let service = ServiceAdapter::new(self.config.max_request_size, self.app)?;
-        let acceptor = {
-            let timeout = self.config.tls_handshake_timeout;
-            NativeTlsAcceptor::new(identity, timeout, alpn_protocols)
-        };
+        let acceptor = NativeTlsAcceptor::new(
+            identity,
+            self.config.tls_handshake_timeout(),
+            alpn_protocols,
+        );
+
+        let server = ServeConnection::new(acceptor, self.config, self.app)?;
         let listener = TcpListener::bind(addr).await?;
 
-        Ok(accept(acceptor, listener, service, Box::new(self.config)).await)
+        Ok(accept(listener, server).await)
     }
 
     /// Listens for incoming HTTPS connections using `rustls` for TLS
@@ -341,11 +400,11 @@ where
         addr: impl ToSocketAddrs,
         config: rustls::ServerConfig,
     ) -> Result<ExitCode, Error> {
-        let service = ServiceAdapter::new(self.config.max_request_size, self.app)?;
-        let acceptor = RustlsAcceptor::new(self.config.tls_handshake_timeout, config);
+        let acceptor = RustlsAcceptor::new(self.config.tls_handshake_timeout(), config);
+        let server = ServeConnection::new(acceptor, self.config, self.app)?;
         let listener = TcpListener::bind(addr).await?;
 
-        Ok(accept(acceptor, listener, service, Box::new(self.config)).await)
+        Ok(accept(listener, server).await)
     }
 }
 
@@ -363,7 +422,8 @@ impl<App> Server<App> {
     /// **Default:** `Some(64)`
     ///
     pub fn http2_max_concurrent_streams(mut self, max_concurrent_streams: Option<u32>) -> Self {
-        self.config.http2_max_concurrent_streams = max_concurrent_streams;
+        self.config
+            .set_http2_max_concurrent_streams(max_concurrent_streams);
         self
     }
 
@@ -380,7 +440,7 @@ impl<App> Server<App> {
     /// **Default:** `64 KB`
     ///
     pub fn http2_max_send_buf_size(mut self, max_send_buf_size: usize) -> Self {
-        self.config.http2_max_send_buf_size = max_send_buf_size;
+        self.config.set_http2_max_send_buf_size(max_send_buf_size);
         self
     }
 
@@ -392,84 +452,7 @@ impl<App> Server<App> {
     /// **Default:** `5s`
     ///
     pub fn tls_handshake_timeout(mut self, tls_handshake_timeout: Duration) -> Self {
-        if tls_handshake_timeout.is_zero() {
-            panic!("tls_handshake_timeout must be > 0");
-        }
-
-        self.config.tls_handshake_timeout = tls_handshake_timeout;
+        self.config.set_tls_handshake_timeout(tls_handshake_timeout);
         self
-    }
-}
-
-impl ServerConfig {
-    pub(super) fn keep_alive(&self) -> bool {
-        self.keep_alive
-    }
-
-    pub(super) fn max_buf_size(&self) -> usize {
-        self.max_buf_size
-    }
-
-    #[inline]
-    pub(super) fn cohort_size(&self) -> usize {
-        self.cohort_size.get()
-    }
-
-    pub(super) fn max_num_cohorts(&self) -> usize {
-        self.max_num_cohorts.min(MAX_NUM_COHORTS)
-    }
-
-    pub(super) fn max_connections(&self) -> usize {
-        self.max_connections.min(MAX_CONNECTIONS)
-    }
-
-    pub(super) fn shutdown_timeout(&self) -> Duration {
-        self.shutdown_timeout.min(MAX_SHUTDOWN_TIMEOUT)
-    }
-
-    pub(super) fn http1_header_read_timeout(&self) -> Duration {
-        self.http1_header_read_timeout.min(MAX_SHUTDOWN_TIMEOUT)
-    }
-
-    pub(super) fn http2_max_concurrent_streams(&self) -> Option<u32> {
-        self.http2_max_concurrent_streams
-    }
-
-    pub(super) fn http2_max_send_buf_size(&self) -> usize {
-        self.http2_max_send_buf_size
-    }
-}
-
-impl CohortSize {
-    const fn new(value: usize) -> Self {
-        assert!(value > 0, "cohort_size must be > 0");
-
-        // Safety: The assertion above proves `value > 0`.
-        let value = unsafe { NonZeroUsize::new_unchecked(value) };
-
-        Self { value }
-    }
-
-    #[inline]
-    const fn get(&self) -> usize {
-        self.value.get()
-    }
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            keep_alive: true,
-            max_buf_size: DEFAULT_MAX_BUF_SIZE,
-            cohort_size: DEFAULT_COHORT_SIZE,
-            max_num_cohorts: DEFAULT_NUM_COHORTS,
-            max_connections: DEFAULT_MAX_CONNECTIONS - RUNTIME_FD_BUDGET,
-            max_request_size: DEFAULT_MAX_REQUEST_SIZE,
-            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
-            http1_header_read_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
-            tls_handshake_timeout: Duration::from_secs(5),
-            http2_max_concurrent_streams: Some(64),
-            http2_max_send_buf_size: DEFAULT_HTTP2_MAX_SEND_BUF_SIZE,
-        }
     }
 }

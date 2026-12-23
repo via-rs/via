@@ -2,13 +2,15 @@ mod upgrade;
 
 pub use upgrade::{Supervisor, Upgraded, upgrade};
 
-use hyper::body::Incoming;
 use hyper::service::Service;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+
+#[cfg(not(feature = "test-util"))]
+use hyper::body::Incoming;
 
 use super::cancel::CancellationToken;
 use crate::app::{Shared, Via};

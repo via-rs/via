@@ -1,5 +1,5 @@
 use native_tls::{Identity, Protocol};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -11,57 +11,64 @@ use tokio::time::timeout;
 use tokio_native_tls::{TlsAcceptor, TlsStream};
 
 use super::{Acceptor, Alpn, NegotiateAlpn};
+use crate::BoxFuture;
 use crate::server::io::IoWithPermit;
 
+type Accept = BoxFuture<io::Result<IoWithPermit<NativeTlsStream>>>;
+
 pub struct NativeTlsAcceptor {
-    acceptor: Arc<AcceptorImpl>,
+    acceptor: Box<dyn Acceptor<Future = Accept, Stream = NativeTlsStream> + Send + Sync>,
 }
 
 pub struct NativeTlsStream {
     stream: TlsStream<TcpStream>,
 }
 
-struct AcceptorImpl {
-    native_tls: TlsAcceptor,
+struct NativeTls {
+    acceptor: Arc<TlsAcceptor>,
     timeout: Duration,
 }
 
 impl NativeTlsAcceptor {
     pub fn new(identity: Identity, timeout: Duration, alpn_protocols: &[impl AsRef<str>]) -> Self {
-        let native_tls = TlsAcceptor::from(
+        let acceptor = Arc::new(TlsAcceptor::from(
             native_tls::TlsAcceptor::builder(identity)
                 .min_protocol_version(Some(Protocol::Tlsv12))
                 .accept_alpn(alpn_protocols)
                 .build()
                 .expect("tls config is invalid or missing"),
-        );
+        ));
 
         Self {
-            acceptor: Arc::new(AcceptorImpl {
-                native_tls,
-                timeout,
-            }),
+            acceptor: Box::new(NativeTls { acceptor, timeout }),
         }
     }
 }
 
 impl Acceptor for NativeTlsAcceptor {
+    type Future = BoxFuture<io::Result<IoWithPermit<Self::Stream>>>;
     type Stream = NativeTlsStream;
 
-    fn accept(
-        &self,
-        stream: TcpStream,
-        permit: OwnedSemaphorePermit,
-    ) -> impl Future<Output = io::Result<IoWithPermit<Self::Stream>>> + Send + 'static {
+    fn accept(&self, stream: TcpStream, permit: OwnedSemaphorePermit) -> Self::Future {
+        self.acceptor.accept(stream, permit)
+    }
+}
+
+impl Acceptor for NativeTls {
+    type Future = BoxFuture<io::Result<IoWithPermit<Self::Stream>>>;
+    type Stream = NativeTlsStream;
+
+    fn accept(&self, stream: TcpStream, permit: OwnedSemaphorePermit) -> Self::Future {
+        let timeout_in = self.timeout;
         let acceptor = Arc::clone(&self.acceptor);
 
-        async move {
-            match timeout(acceptor.timeout, acceptor.native_tls.accept(stream)).await {
+        Box::pin(async move {
+            match timeout(timeout_in, acceptor.accept(stream)).await {
                 Ok(Ok(stream)) => Ok(IoWithPermit::new(NativeTlsStream { stream }, permit)),
                 Ok(Err(error)) => Err(io::Error::other(error)),
-                Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut)),
+                Err(_) => Err(ErrorKind::TimedOut.into()),
             }
-        }
+        })
     }
 }
 
@@ -117,10 +124,7 @@ impl NegotiateAlpn for NativeTlsStream {
         match self.stream.get_ref().negotiated_alpn() {
             Ok(Some(ref alpn)) if alpn == b"h2" => Alpn::HTTP_2,
             Ok(Some(_) | None) => Alpn::HTTP_11,
-            Err(_) => {
-                std::hint::cold_path();
-                Alpn::HTTP_11
-            }
+            Err(_) => Alpn::HTTP_11,
         }
     }
 }

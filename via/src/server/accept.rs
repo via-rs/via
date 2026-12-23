@@ -1,30 +1,26 @@
 use hyper::server::conn::*;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
-use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
-use super::ServerConfig;
+use super::ServeConnection;
 use super::cancel::{catch_unwind, wait_for_ctrl_c};
 use super::io::IoWithPermit;
 use super::js::JoinSet;
-use super::service::ServiceAdapter;
 use super::tls::{Acceptor, Alpn, NegotiateAlpn};
 
-pub(super) async fn accept<App, Accept>(
-    acceptor: Accept,
+pub(super) async fn accept<Accept, App>(
     listener: TcpListener,
-    adapter: ServiceAdapter<App>,
-    config: Box<ServerConfig>,
+    server: ServeConnection<Accept, App>,
 ) -> ExitCode
 where
     App: Send + Sync + 'static,
-    Accept: Acceptor,
-    Accept::Stream: Send + Unpin + 'static,
+    Accept: Acceptor + Send + Sync + 'static,
+    Accept::Stream: AsyncRead + AsyncWrite + NegotiateAlpn + Send + Unpin + 'static,
 {
     // Provides a "soft" upper-bound on concurrency.
     //
@@ -35,7 +31,7 @@ where
     // on RST. If configured properly, the resulting infrastructure intersects
     // assurance with availability that resembles telcom.
     let semaphore = {
-        let max_connections = config.max_connections();
+        let max_connections = server.config().max_connections();
 
         if max_connections <= 1 {
             log!(error(accept = 0), "max_connections must be > 10");
@@ -48,7 +44,7 @@ where
     };
 
     // Notify waiters when the process receives a ctrl_c signal.
-    wait_for_ctrl_c(adapter.cancellation().clone());
+    wait_for_ctrl_c(server.service().cancellation().clone());
 
     // Connection bookkeeping occurs in `JoinSet`. Connections that survive
     // more than a single cohort generation "detach" (i.e websockets).
@@ -65,10 +61,12 @@ where
     // to join enough connections to accommodate their users without detaching an
     // entire cohort and use the metric to configure rate-limiting in the network
     // tier (API gateway, reverse-proxy, load balancer, etc.).
-    let (recycler, mut connections) = JoinSet::new(config.max_num_cohorts());
+    let (recycler, mut connections) = JoinSet::new(server.config().max_num_cohorts());
 
     // Start accepting incoming connections.
     loop {
+        let waiter = server.service().cancellation().clone();
+
         // Either accept the next connection from the TCP listener or receive a
         // shutdown signal.
         tokio::select! {
@@ -86,16 +84,12 @@ where
                     // of the loop but that would result in more connections
                     // being queued by the OS.
                     if let Ok(permit) = semaphore.clone().try_acquire_owned() {
-                        let handshake = acceptor.accept(stream, permit);
-                        let service = adapter.clone();
-                        let waiter = adapter.cancellation().clone();
-
                         connections.spawn(catch_unwind(
-                            handle_conn(handshake, service, config.clone()),
+                            handle_conn(server.clone(), stream, permit),
                             waiter,
                         ));
 
-                        if connections.size() >= config.cohort_size() {
+                        if connections.size() > server.config().cohort_size() {
                             let recycler = recycler.clone();
                             connections.rotate(recycler);
                         }
@@ -140,12 +134,12 @@ where
             },
 
             // Shutdown request received.
-            did_panic = adapter.cancellation().wait() => {
+            did_panic = waiter.wait() => {
                 if did_panic {
                     return ExitCode::FAILURE;
                 } else {
                     let future = timeout(
-                        config.shutdown_timeout(),
+                        server.config().shutdown_timeout(),
                         connections.join_all(),
                     );
 
@@ -160,23 +154,23 @@ where
     }
 }
 
-async fn handle_conn<App, Io, F>(
-    handshake: F,
-    service: ServiceAdapter<App>,
-    config: Box<ServerConfig>,
+async fn handle_conn<Accept, App>(
+    server: ServeConnection<Accept, App>,
+    stream: TcpStream,
+    permit: OwnedSemaphorePermit,
 ) where
     App: Send + Sync + 'static,
-    Io: AsyncRead + AsyncWrite + NegotiateAlpn + Send + Unpin + 'static,
-    F: Future<Output = io::Result<IoWithPermit<Io>>> + Send + 'static,
+    Accept: Acceptor + Send + Sync + 'static,
+    Accept::Stream: AsyncRead + AsyncWrite + NegotiateAlpn + Send + Unpin + 'static,
 {
-    match handshake.await {
+    match server.acceptor().accept(stream, permit).await {
         Ok(stream) => {
+            let waiter = server.service().cancellation().clone();
+
             if stream.preferred_alpn() == Alpn::HTTP_2 {
-                let waiter = service.cancellation().clone();
-                waiter.observe(http_2_conn(&config, stream, service)).await;
+                waiter.observe(http_2_conn(stream, server)).await;
             } else {
-                let waiter = service.cancellation().clone();
-                waiter.observe(http_11_conn(&config, stream, service)).await;
+                waiter.observe(http_11_conn(stream, server)).await;
             }
         }
         Err(error) => {
@@ -185,39 +179,39 @@ async fn handle_conn<App, Io, F>(
     }
 }
 
-fn http_11_conn<Io, App>(
-    config: &ServerConfig,
+fn http_11_conn<Accept, App, Io>(
     stream: IoWithPermit<Io>,
-    service: ServiceAdapter<App>,
-) -> http1::UpgradeableConnection<IoWithPermit<Io>, ServiceAdapter<App>>
+    server: ServeConnection<Accept, App>,
+) -> http1::UpgradeableConnection<IoWithPermit<Io>, ServeConnection<Accept, App>>
 where
-    Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    Accept: Acceptor<Stream = Io> + Send + Sync + 'static,
     App: Send + Sync + 'static,
+    Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     http1::Builder::new()
         .allow_multiple_spaces_in_request_line_delimiters(false)
         .auto_date_header(true)
         .half_close(false)
         .ignore_invalid_headers(false)
-        .keep_alive(config.keep_alive())
-        .max_buf_size(config.max_buf_size())
+        .keep_alive(server.config().keep_alive())
+        .max_buf_size(server.config().max_buf_size())
         .pipeline_flush(false)
         .preserve_header_case(false)
-        .header_read_timeout(Some(config.http1_header_read_timeout()))
+        .header_read_timeout(Some(server.config().http1_header_read_timeout()))
         .timer(TokioTimer::new())
         .title_case_headers(false)
-        .serve_connection(stream, service)
+        .serve_connection(stream, server)
         .with_upgrades()
 }
 
-fn http_2_conn<Io, App>(
-    config: &ServerConfig,
+fn http_2_conn<Accept, App, Io>(
     stream: IoWithPermit<Io>,
-    service: ServiceAdapter<App>,
-) -> http2::Connection<IoWithPermit<Io>, ServiceAdapter<App>, TokioExecutor>
+    server: ServeConnection<Accept, App>,
+) -> http2::Connection<IoWithPermit<Io>, ServeConnection<Accept, App>, TokioExecutor>
 where
-    Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    Accept: Acceptor<Stream = Io> + Send + Sync + 'static,
     App: Send + Sync + 'static,
+    Io: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     http2::Builder::new(TokioExecutor::new())
         .adaptive_window(false)
@@ -226,8 +220,8 @@ where
         .initial_connection_window_size(Some(1048576)) // 1 MB
         .initial_stream_window_size(Some(65536)) // 64 MB
         .max_frame_size(Some(16384)) // 16 KB
-        .max_concurrent_streams(config.http2_max_concurrent_streams())
-        .max_send_buf_size(config.http2_max_send_buf_size())
+        .max_concurrent_streams(server.config().http2_max_concurrent_streams())
+        .max_send_buf_size(server.config().http2_max_send_buf_size())
         .timer(TokioTimer::new())
-        .serve_connection(stream, service)
+        .serve_connection(stream, server)
 }

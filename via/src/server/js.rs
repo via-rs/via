@@ -4,7 +4,9 @@ use tokio::task::coop::unconstrained;
 use tokio::task::{self, JoinError, coop};
 use tokio::time::timeout;
 
-const JOIN_DEADLINE: Duration = super::MAX_SHUTDOWN_TIMEOUT;
+use super::config::MAX_SHUTDOWN_TIMEOUT;
+
+const JOIN_DEADLINE: Duration = MAX_SHUTDOWN_TIMEOUT;
 
 pub type Sender = mpsc::Sender<Cohort>;
 pub type TaskResult = std::result::Result<(), JoinError>;
@@ -61,7 +63,7 @@ impl Cohort {
             log!(
                 info(cohort = 0),
                 "connection task size = {}",
-                std::mem::size_of_val(&connection)
+                std::mem::size_of_val(&connection) + 128 // assume 128 for task headers
             );
         });
 

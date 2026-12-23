@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use super::cancel::CancellationToken;
@@ -25,20 +24,16 @@ use upgrade::upgradeable;
 const MAX_URI_PATH_LEN: usize = 8092; // 8 KB
 
 #[cfg(feature = "test-util")]
-type ServiceRequest = http::Request<TestBody>;
+pub(super) type ServiceRequest = http::Request<TestBody>;
 
 #[cfg(not(feature = "test-util"))]
-type ServiceRequest = http::Request<Incoming>;
+pub(super) type ServiceRequest = http::Request<Incoming>;
 
 pub(crate) struct FutureResponse {
     future: BoxFuture,
 }
 
 pub(crate) struct ServiceAdapter<App> {
-    service: Arc<ViaService<App>>,
-}
-
-struct ViaService<App> {
     max_request_size: NonZeroUsize,
     cancellation: CancellationToken,
     router: Router<App>,
@@ -94,62 +89,26 @@ impl<App> ServiceAdapter<App> {
         let cancellation = CancellationToken::new();
 
         Ok(Self {
-            service: Arc::new(ViaService {
-                max_request_size,
-                cancellation,
-                router,
-                app,
-            }),
+            max_request_size,
+            cancellation,
+            router,
+            app,
         })
     }
 
     pub(super) fn cancellation(&self) -> &CancellationToken {
-        &self.service().cancellation
-    }
-
-    fn service(&self) -> &ViaService<App> {
-        &self.service
-    }
-}
-
-impl<App> Clone for ServiceAdapter<App> {
-    fn clone(&self) -> Self {
-        Self {
-            service: Arc::clone(&self.service),
-        }
-    }
-}
-
-impl<App> Service<ServiceRequest> for ServiceAdapter<App> {
-    type Error = Infallible;
-    type Future = FutureResponse;
-    type Response = http::Response<ResponseBody>;
-
-    #[inline(never)]
-    fn call(&self, request: ServiceRequest) -> Self::Future {
-        self.service().call(request)
+        &self.cancellation
     }
 }
 
 #[cfg(feature = "test-util")]
 impl<App> ServiceAdapter<App> {
     pub fn app(&self) -> &Shared<App> {
-        &self.service().app
+        &self.app
     }
 }
 
-#[cfg(feature = "test-util")]
-impl<App> Service<http::Request<Incoming>> for ServiceAdapter<App> {
-    type Error = Infallible;
-    type Future = FutureResponse;
-    type Response = http::Response<ResponseBody>;
-
-    fn call(&self, request: http::Request<Incoming>) -> Self::Future {
-        self.service().call(request.map(TestBody::new))
-    }
-}
-
-impl<App> Service<ServiceRequest> for ViaService<App> {
+impl<App> Service<ServiceRequest> for ServiceAdapter<App> {
     type Error = Infallible;
     type Future = FutureResponse;
     type Response = http::Response<ResponseBody>;

@@ -3,6 +3,7 @@ use delegate::delegate;
 use http::header::{COOKIE, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use hyper::service::Service;
+use std::sync::Arc;
 
 use super::client::Client;
 use super::request::TestBody;
@@ -11,7 +12,7 @@ use crate::server::{DEFAULT_MAX_REQUEST_SIZE, ServiceAdapter};
 use crate::{Error, Response, Router, Shared};
 
 pub struct TestService<App> {
-    service: ServiceAdapter<App>,
+    service: Arc<ServiceAdapter<App>>,
     headers: HeaderMap,
     cookies: CookieJar,
 }
@@ -21,7 +22,7 @@ pub fn service<App>(router: Router<App>, app: App) -> TestService<App> {
     let via = Via::new(router, app);
 
     TestService {
-        service: ServiceAdapter::new(DEFAULT_MAX_REQUEST_SIZE, via).unwrap(),
+        service: Arc::new(ServiceAdapter::new(DEFAULT_MAX_REQUEST_SIZE, via).unwrap()),
         headers: HeaderMap::new(),
         cookies: CookieJar::new(),
     }

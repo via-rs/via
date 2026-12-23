@@ -13,8 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 
 use super::io::IoWithPermit;
-use super::service::ServiceAdapter;
-
+use crate::server::ServeConnection;
 use state::CancellationState;
 
 pub(super) trait GracefulShutdown {
@@ -198,8 +197,8 @@ where
     }
 }
 
-impl<App, Io> GracefulShutdown
-    for http1::UpgradeableConnection<IoWithPermit<Io>, ServiceAdapter<App>>
+impl<Acceptor, App, Io> GracefulShutdown
+    for http1::UpgradeableConnection<IoWithPermit<Io>, ServeConnection<Acceptor, App>>
 where
     App: Send + Sync + 'static,
     Io: AsyncRead + AsyncWrite + Unpin,
@@ -210,8 +209,8 @@ where
     }
 }
 
-impl<App, Io> GracefulShutdown
-    for http2::Connection<IoWithPermit<Io>, ServiceAdapter<App>, TokioExecutor>
+impl<Acceptor, App, Io> GracefulShutdown
+    for http2::Connection<IoWithPermit<Io>, ServeConnection<Acceptor, App>, TokioExecutor>
 where
     App: Send + Sync + 'static,
     Io: AsyncRead + AsyncWrite + Unpin,

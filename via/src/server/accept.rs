@@ -65,8 +65,6 @@ where
 
     // Start accepting incoming connections.
     loop {
-        let waiter = server.service().cancellation().clone();
-
         // Either accept the next connection from the TCP listener or receive a
         // shutdown signal.
         tokio::select! {
@@ -84,10 +82,10 @@ where
                     // of the loop but that would result in more connections
                     // being queued by the OS.
                     if let Ok(permit) = semaphore.clone().try_acquire_owned() {
-                        connections.spawn(catch_unwind(
-                            handle_conn(server.clone(), stream, permit),
-                            waiter,
-                        ));
+                        let task = handle_conn(server.clone(), stream, permit);
+                        let waiter = server.service().cancellation().clone();
+
+                        connections.spawn(catch_unwind(task, waiter));
 
                         if connections.size() > server.config().cohort_size() {
                             let recycler = recycler.clone();
@@ -134,7 +132,7 @@ where
             },
 
             // Shutdown request received.
-            did_panic = waiter.wait() => {
+            did_panic = server.service().cancellation().wait() => {
                 if did_panic {
                     return ExitCode::FAILURE;
                 } else {
